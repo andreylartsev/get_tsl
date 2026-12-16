@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-import binascii
 import datetime as dt
-import email.utils
 import fcntl
 import hashlib
 import logging
@@ -19,7 +17,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from xml.dom import minidom, Node
+from xml.dom import minidom
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -465,15 +463,6 @@ def _qname(tag: str) -> Tuple[Optional[str], str]:
         uri, local = tag[1:].split("}", 1)
         return uri, local
     return None, tag
-
-def _visible_ns(node: ET.Element, ns_stack: List[Dict[str, str]]) -> Dict[str, str]:
-    uri, _ = _qname(node.tag)
-    used_prefixes = set()
-    if uri is not None:
-        pass
-    if node.tag.startswith("{"):
-        pass
-    return {}
 
 def _collect_prefixes_for_element(tag: str, attrs: Dict[str, str]) -> Tuple[Optional[str], str, set]:
     uri, local = _qname(tag)

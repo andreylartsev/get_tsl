@@ -58,7 +58,6 @@ def _collect_visibly_utilized(node: minidom.Element) -> List[Tuple[str, Optional
     pfx = _elem_prefix(node)
     if uri is not None:
         used.append((pfx, uri))
-    attrs = []
     for i in range(node.attributes.length):
         a = node.attributes.item(i)
         if a.name == "xmlns" or a.name.startswith("xmlns:"):
