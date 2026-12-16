@@ -1,0 +1,91 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "disabled_providers": [],
+
+  "model": "Qwen/Qwen3.8-27B",
+
+  "provider": {
+    "litellm-pub": {
+      "name": "LiteLLM Public",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://aigw.innostage-group.ru/v1",
+        "apiKey": "{env:LITELLM_API_KEY}"
+      },
+      "models": {
+        "Qwen/Qwen3.8-27B": {
+          "name": "Qwen/Qwen3.8-27B",
+          "limit": { "context": 131072, "output": 8192 }
+        },
+        "Yandex/AliceAI-LLM": {
+          "name": "Yandex/AliceAI-LLM",
+          "cost": {
+            "input": 500,
+            "output": 1200,
+            "cache": {
+              "read": 50,
+              "write": 500
+            }
+          }
+        },
+        "Yandex/AliceAI-LLM-Flash": {
+          "name": "Yandex/AliceAI-LLM-Flash",
+          "limit": { "context": 128000, "output": 16000 },
+          "settings": {
+            "temperature": 0.3,
+            "top_p": 0.9
+          },
+          "cost": {
+            "input": 100,
+            "output": 200,
+            "cache": {
+              "read": 10,
+              "write": 100
+            }
+          }
+        },
+        "Yandex/Deepseek-V4": {
+          "name": "Yandex/Deepseek-V4",
+          "limit": { "context": 1000000, "output": 32000 },
+          "cost": {
+            "input": 300,
+            "output": 500,
+            "cache": {
+              "read": 30,
+              "write": 300
+            }
+          }
+        },
+        "Yandex/Qwen3.6-35B": {
+          "name": "Yandex/Qwen3.6-35B",
+          "limit": { "context": 262144, "output": 16000 },
+          "cost": {
+            "input": 200,
+            "output": 300,
+            "cache": {
+              "read": 20,
+              "write": 200
+            }
+          }
+        },
+        "Yandex/YandexGPT-Pro-5.1": {
+          "name": "Yandex/YandexGPT-Pro-5.1",
+          "limit": { "context": 32000, "output": 8000 },
+          "cost": {
+            "input": 800,
+            "output": 800,
+            "cache": {
+              "read": 80,
+              "write": 800
+            }
+          }
+        }
+      }
+    }
+  },
+
+  "compaction": {
+    "auto": true
+  }
+}
