@@ -2,3 +2,10 @@
 /.opencode-data/
 ~$*.docx
 ~$*.xlsx
+
+# Конфигурация и рабочие каталоги
+.env
+__pycache__/
+*.pyc
+/out/
+/cache/

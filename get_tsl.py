@@ -1,0 +1,1149 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import datetime as dt
+import email.utils
+import fcntl
+import hashlib
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from xml.dom import minidom, Node
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from c14n import canonicalize_exc
+
+DEFAULT_URL = "https://e-trust.gosuslugi.ru/app/scc/portal/api/v1/portal/ca/getxml"
+DEFAULT_TIMEOUT = 60
+DEFAULT_OUT_DIR = "./out"
+DEFAULT_CACHE_DIR = "./cache"
+DEFAULT_CPROCSP_BIN = "/opt/cprocsp/bin/amd64"
+DEFAULT_OPENSSL = "openssl"
+DS_NS = "http://www.w3.org/2000/09/xmldsig#"
+USER_AGENT = "get-tsl/1.0"
+
+EXIT_OK = 0
+EXIT_PARTIAL = 2
+EXIT_ERROR = 1
+
+LOG = logging.getLogger("get_tsl")
+
+class ConfigError(Exception):
+    pass
+
+def load_dotenv(path: Path) -> Dict[str, str]:
+    data: Dict[str, str] = {}
+    if not path.is_file():
+        return data
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and ((value[0] == value[-1] == '"') or (value[0] == value[-1] == "'")):
+            value = value[1:-1]
+        data[key] = value
+    return data
+
+def env_get(env: Dict[str, str], key: str, default: str = "") -> str:
+    return env.get(key, default)
+
+def as_bool(value: Optional[str], default: bool = False) -> bool:
+    if value is None:
+        return default
+    v = value.strip().lower()
+    if v in {"1", "true", "yes", "on", "да"}:
+        return True
+    if v in {"0", "false", "no", "off", "нет"}:
+        return False
+    return default
+
+def setup_logging() -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s: %(message)s", "%Y-%m-%dT%H:%M:%SZ")
+    handler.setFormatter(fmt)
+    LOG.addHandler(handler)
+    LOG.setLevel(logging.INFO)
+    logging.Formatter.converter = lambda *args: dt.datetime.now(dt.timezone.utc).timetuple()
+
+def parse_args(argv: List[str], env: Dict[str, str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description="Загрузка перечня аккредитованных удостоверяющих центров (TSL) Минцифры России."
+    )
+    p.add_argument("--url", default=env_get(env, "TSL_URL", DEFAULT_URL))
+    p.add_argument("--out-dir", default=env_get(env, "OUT_DIR", DEFAULT_OUT_DIR))
+    p.add_argument("--cache-dir", default=env_get(env, "CACHE_DIR", DEFAULT_CACHE_DIR))
+    p.add_argument("--timeout", type=int, default=int(env_get(env, "TIMEOUT", str(DEFAULT_TIMEOUT))))
+    p.add_argument("--ca-urls-file", default=env_get(env, "CA_URLS_FILE", ""))
+    p.add_argument("--ca-url", action="append", default=[])
+    p.add_argument("--cert-cdp", dest="cert_cdp", action="store_true",
+                   default=as_bool(env_get(env, "CERT_CDP"), True))
+    p.add_argument("--no-cert-cdp", dest="cert_cdp", action="store_false")
+    p.add_argument("--ignore-dead-crl-list", action="store_true",
+                   default=as_bool(env_get(env, "IGNORE_DEAD_CRL_LIST"), False))
+    p.add_argument("--dry-run", action="store_true", default=as_bool(env_get(env, "DRY_RUN"), False))
+    p.add_argument("--insecure", action="store_true", default=as_bool(env_get(env, "INSECURE_TLS"), False))
+
+    active_default = as_bool(env_get(env, "ONLY_ACTIVE"), True)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--only-active", dest="only_active", action="store_true", default=active_default)
+    g.add_argument("--all-statuses", dest="only_active", action="store_false")
+
+    verify_default = as_bool(env_get(env, "VERIFY_SIGNATURE"), True)
+    vg = p.add_mutually_exclusive_group()
+    vg.add_argument("--verify-signature", dest="verify_signature", action="store_true", default=verify_default)
+    vg.add_argument("--no-verify-signature", dest="verify_signature", action="store_false")
+
+    p.add_argument("--cprocsp-bin", default=env_get(env, "CPROCSP_BIN", DEFAULT_CPROCSP_BIN))
+    p.add_argument("--openssl", default=env_get(env, "OPENSSL_BIN", DEFAULT_OPENSSL))
+    return p.parse_args(argv)
+
+def ensure_dirs(out_dir: Path, cache_dir: Path, dry_run: bool) -> None:
+    if dry_run:
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp.", dir=str(target.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+def atomic_copy_file(src: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp.", dir=str(target.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            with src.open("rb") as inp:
+                shutil.copyfileobj(inp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+class FileLock:
+    def __init__(self, path: Path):
+        self.path = path
+        self.fd: Optional[int] = None
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            os.close(self.fd)
+            self.fd = None
+            raise ConfigError(f"не удалось получить блокировку {self.path}: {e}") from e
+        os.ftruncate(self.fd, 0)
+        os.write(self.fd, str(os.getpid()).encode("utf-8"))
+
+    def release(self) -> None:
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+class Cache:
+    def __init__(self, path: Path):
+        self.path = path
+        self.rows: Dict[str, Dict[str, str]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.is_file():
+            return
+        for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            url = parts[0]
+            row = {
+                "url": url,
+                "etag": parts[1] if len(parts) > 1 else "",
+                "last_modified": parts[2] if len(parts) > 2 else "",
+                "sha256": parts[3] if len(parts) > 3 else "",
+                "local_file": parts[4] if len(parts) > 4 else "",
+                "checked_at": parts[5] if len(parts) > 5 else "",
+            }
+            self.rows[url] = row
+
+    def get(self, url: str) -> Dict[str, str]:
+        return dict(self.rows.get(url, {}))
+
+    def set(self, url: str, *, etag: str = "", last_modified: str = "", sha256: str = "", local_file: str = "") -> None:
+        self.rows[url] = {
+            "url": url,
+            "etag": etag,
+            "last_modified": last_modified,
+            "sha256": sha256,
+            "local_file": local_file,
+            "checked_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".tmp.", dir=str(self.path.parent))
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                for url in sorted(self.rows):
+                    r = self.rows[url]
+                    f.write("\t".join([r.get("url", ""), r.get("etag", ""), r.get("last_modified", ""),
+                                       r.get("sha256", ""), r.get("local_file", ""), r.get("checked_at", "")]) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+def load_dead_list(path: Path) -> Dict[str, str]:
+    dead: Dict[str, str] = {}
+    if not path.is_file():
+        return dead
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        url = parts[0].strip()
+        code = parts[1].strip() if len(parts) > 1 else ""
+        if url:
+            dead[url] = code
+    return dead
+
+def append_dead(path: Path, url: str, code: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"{url}\t{code}\n")
+
+def http_fetch(url: str, *, timeout: int, insecure: bool, cache_row: Optional[Dict[str, str]] = None,
+               conditional: bool = False) -> Tuple[int, bytes, Dict[str, str]]:
+    headers = {"User-Agent": USER_AGENT}
+    if conditional and cache_row:
+        if cache_row.get("etag"):
+            headers["If-None-Match"] = cache_row["etag"]
+        if cache_row.get("last_modified"):
+            headers["If-Modified-Since"] = cache_row["last_modified"]
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    ctx = None
+    if insecure:
+        import ssl
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            body = resp.read()
+            info = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.getcode() or 200, body, info
+    except urllib.error.HTTPError as e:
+        body = b""
+        try:
+            body = e.read() or b""
+        except Exception:
+            pass
+        info = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
+        return e.code, body, info
+    except Exception:
+        raise
+
+def http_head(url: str, *, timeout: int, insecure: bool) -> int:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="HEAD")
+    ctx = None
+    if insecure:
+        import ssl
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            return resp.getcode() or 200
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return 0
+
+def is_permanent_http_error(code: int) -> bool:
+    return code in {403, 404, 410}
+
+def is_temporary_http_error(code: int) -> bool:
+    return code == 0 or code == 408 or code == 425 or code == 429 or 500 <= code <= 599
+
+def should_mark_dead(code: int, url: str, *, timeout: int, insecure: bool) -> Tuple[bool, int]:
+    if not is_permanent_http_error(code):
+        return False, 0
+    head_code = http_head(url, timeout=timeout, insecure=insecure)
+    if head_code in {0, 401, 405, 408, 425, 429} or 200 <= head_code <= 399 or 500 <= head_code <= 599:
+        return False, head_code
+    if head_code == code and is_permanent_http_error(head_code):
+        return True, head_code
+    return False, head_code
+
+def run_cmd(args: List[str], *, input_bytes: Optional[bytes] = None) -> subprocess.CompletedProcess:
+    return subprocess.run(args, input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+def check_tool(path: str, name: str) -> None:
+    p = Path(path)
+    if p.is_absolute():
+        if not p.exists() or not os.access(p, os.X_OK):
+            raise ConfigError(f"не найден исполняемый файл {name}: {path}")
+        return
+    if shutil.which(path) is None:
+        raise ConfigError(f"не найден исполняемый файл {name}: {path}")
+
+def local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+def find_first_text(elem: ET.Element, name: str) -> str:
+    for node in elem.iter():
+        if local_name(node.tag) == name and node.text and node.text.strip():
+            return node.text.strip()
+    return ""
+
+def find_all_text(elem: ET.Element, name: str) -> List[str]:
+    out: List[str] = []
+    for node in elem.iter():
+        if local_name(node.tag) == name and node.text and node.text.strip():
+            out.append(node.text.strip())
+    return out
+
+def parse_tsl(xml_bytes: bytes) -> ET.Element:
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as e:
+        raise ConfigError(f"не удалось разобрать XML-перечень: {e}") from e
+    if local_name(root.tag) != "АккредитованныеУдостоверяющиеЦентры":
+        raise ConfigError(f"неожиданный корневой элемент: {local_name(root.tag)}")
+    return root
+
+def normalize_url(url: str) -> str:
+    return url.strip()
+
+def load_ca_filter(file_path: str, extra_urls: List[str]) -> List[str]:
+    items: List[str] = []
+    if file_path:
+        p = Path(file_path)
+        if not p.is_file():
+            raise ConfigError(f"файл фильтра удостоверяющих центров не найден: {file_path}")
+        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            items.append(line)
+    for u in extra_urls:
+        u = (u or "").strip()
+        if u:
+            items.append(u)
+    seen = set()
+    out = []
+    for u in items:
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+def iter_ca_nodes(root: ET.Element, *, only_active: bool, ca_filter: List[str]) -> Iterable[ET.Element]:
+    ca_filter_set = set(ca_filter)
+    for node in root.iter():
+        if local_name(node.tag) != "УдостоверяющийЦентр":
+            continue
+        status = ""
+        for st in node.iter():
+            if local_name(st.tag) == "СтатусАккредитации":
+                status = find_first_text(st, "Статус")
+                break
+        if only_active and status != "Действует":
+            continue
+        ca_url = find_first_text(node, "АдресСИнформациейПоУЦ")
+        if ca_filter_set and ca_url not in ca_filter_set:
+            continue
+        yield node
+
+def extract_certs_and_crls(root: ET.Element, *, only_active: bool, ca_filter: List[str]) -> Tuple[List[Tuple[str, str]], List[str]]:
+    certs: List[Tuple[str, str]] = []
+    crls: List[str] = []
+    seen_certs = set()
+    seen_crls = set()
+    for ca in iter_ca_nodes(root, only_active=only_active, ca_filter=ca_filter):
+        for cert_node in ca.iter():
+            if local_name(cert_node.tag) != "ДанныеСертификата":
+                continue
+            thumb = find_first_text(cert_node, "Отпечаток").lower().replace(" ", "")
+            data = "".join(find_all_text(cert_node, "Данные"))
+            data = "".join(data.split())
+            if not data:
+                continue
+            key = (thumb, data)
+            if key in seen_certs:
+                continue
+            seen_certs.add(key)
+            certs.append((thumb, data))
+        for addr_node in ca.iter():
+            if local_name(addr_node.tag) != "АдресаСписковОтзыва":
+                continue
+            for url in find_all_text(addr_node, "Адрес"):
+                u = normalize_url(url)
+                if not u or u in seen_crls:
+                    continue
+                seen_crls.add(u)
+                crls.append(u)
+    return certs, crls
+
+def b64decode_loose(s: str) -> bytes:
+    compact = "".join(s.split())
+    pad = (-len(compact)) % 4
+    compact += "=" * pad
+    try:
+        return base64.b64decode(compact, validate=False)
+    except Exception as e:
+        raise ConfigError(f"ошибка декодирования Base64: {e}") from e
+
+def _exc_c14n_escape_text(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#xD;")
+
+def _exc_c14n_escape_attr(text: str) -> str:
+    return (_exc_c14n_escape_text(text)
+            .replace('"', "&quot;")
+            .replace("\t", "&#x9;")
+            .replace("\n", "&#xA;"))
+
+def _qname(tag: str) -> Tuple[Optional[str], str]:
+    if tag.startswith("{"):
+        uri, local = tag[1:].split("}", 1)
+        return uri, local
+    return None, tag
+
+def _visible_ns(node: ET.Element, ns_stack: List[Dict[str, str]]) -> Dict[str, str]:
+    uri, _ = _qname(node.tag)
+    used_prefixes = set()
+    if uri is not None:
+        pass
+    if node.tag.startswith("{"):
+        pass
+    return {}
+
+def _collect_prefixes_for_element(tag: str, attrs: Dict[str, str]) -> Tuple[Optional[str], str, set]:
+    uri, local = _qname(tag)
+    prefixes = set()
+    if uri is not None:
+        prefixes.add("__default_or_any__")
+    for k in attrs:
+        if k.startswith("{"):
+            prefixes.add(k[1:].split("}", 1)[0])
+    return uri, local, prefixes
+
+def _render_exc_c14n(node: ET.Element, declared: Dict[Optional[str], str], prefixes: Dict[str, str]) -> str:
+    out: List[str] = []
+    uri, local = _qname(node.tag)
+
+    my_decl: List[Tuple[str, str]] = []
+    def ensure_ns(ns_uri: Optional[str], attr: bool = False) -> str:
+        if ns_uri is None:
+            return ""
+        if attr and ns_uri == "http://www.w3.org/XML/1998/namespace":
+            return "xml"
+        pfx = prefixes.get(ns_uri)
+        if pfx is None:
+            pfx = declared.get(ns_uri)
+        if pfx is None:
+            pfx = "ns" + str(len(prefixes))
+            prefixes[ns_uri] = pfx
+        if declared.get(ns_uri) != pfx:
+            my_decl.append((pfx, ns_uri))
+            declared[ns_uri] = pfx
+        return pfx
+
+    elem_pfx = ensure_ns(uri, attr=False) if uri is not None else ""
+    attr_parts: List[Tuple[str, str, str, str]] = []
+    for k, v in node.attrib.items():
+        a_uri, a_local = _qname(k)
+        if a_uri is None:
+            attr_parts.append(("", a_local, v, ""))
+        else:
+            apfx = ensure_ns(a_uri, attr=True)
+            attr_parts.append((a_uri, a_local, v, apfx))
+
+    qn = f"{elem_pfx}:{local}" if elem_pfx else local
+    out.append("<")
+    out.append(qn)
+
+    ns_decls = []
+    for pfx, ns_uri in my_decl:
+        ns_decls.append((pfx, ns_uri))
+    ns_decls.sort(key=lambda x: (0, "") if x[0] == "" else (1, x[0]))
+    for pfx, ns_uri in ns_decls:
+        if pfx == "":
+            out.append(f' xmlns="{_exc_c14n_escape_attr(ns_uri)}"')
+        else:
+            out.append(f' xmlns:{pfx}="{_exc_c14n_escape_attr(ns_uri)}"')
+
+    def attr_sort_key(x):
+        ns_uri, a_local, _v, _p = x
+        return (ns_uri, a_local)
+    attr_parts.sort(key=attr_sort_key)
+    for ns_uri, a_local, v, pfx in attr_parts:
+        aqn = f"{pfx}:{a_local}" if pfx else a_local
+        out.append(f' {aqn}="{_exc_c14n_escape_attr(v)}"')
+
+    out.append(">")
+
+    if node.text:
+        out.append(_exc_c14n_escape_text(node.text))
+    for child in node:
+        child_declared = dict(declared)
+        child_prefixes = dict(prefixes)
+        out.append(_render_exc_c14n(child, child_declared, child_prefixes))
+        if child.tail:
+            out.append(_exc_c14n_escape_text(child.tail))
+    out.append(f"</{qn}>")
+    return "".join(out)
+
+def _build_prefix_map(elem: ET.Element) -> Dict[str, str]:
+    known = {
+        DS_NS: "ds",
+        "http://www.w3.org/2001/XMLSchema-instance": "xsi",
+        "http://www.w3.org/2000/09/xmldsig#": "ds",
+    }
+    uris = []
+    def walk(n):
+        u, _ = _qname(n.tag)
+        if u and u not in uris:
+            uris.append(u)
+        for k in n.attrib:
+            au, _ = _qname(k)
+            if au and au not in uris:
+                uris.append(au)
+        for c in n:
+            walk(c)
+    walk(elem)
+    mapping: Dict[str, str] = {}
+    counter = 0
+    for u in uris:
+        if u in known:
+            mapping[u] = known[u]
+        else:
+            ru, _ = _qname(elem.tag)
+            if u == ru:
+                mapping[u] = ""
+            else:
+                mapping[u] = f"ns{counter}"
+                counter += 1
+    ru, _ = _qname(elem.tag)
+    if ru and ru not in mapping:
+        mapping[ru] = ""
+    return mapping
+
+def verify_xmldsig(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
+    cpverify = str(Path(cprocsp_bin) / "cpverify")
+    csptest = str(Path(cprocsp_bin) / "csptest")
+    check_tool(cpverify, "cpverify")
+    check_tool(csptest, "csptest")
+
+    try:
+        dom = minidom.parseString(xml_bytes)
+    except Exception as e:
+        raise ConfigError(f"не удалось разобрать XML для проверки подписи: {e}") from e
+    sigs = dom.getElementsByTagNameNS(DS_NS, "Signature")
+    if not sigs:
+        raise ConfigError("в XML отсутствует элемент XMLDSig Signature")
+    signed_info_nodes = dom.getElementsByTagNameNS(DS_NS, "SignedInfo")
+    if not signed_info_nodes:
+        raise ConfigError("в XML отсутствует элемент SignedInfo")
+    digest_nodes = dom.getElementsByTagNameNS(DS_NS, "DigestValue")
+    sigval_nodes = dom.getElementsByTagNameNS(DS_NS, "SignatureValue")
+    cert_nodes = dom.getElementsByTagNameNS(DS_NS, "X509Certificate")
+    if not digest_nodes or not sigval_nodes or not cert_nodes:
+        raise ConfigError("в XML отсутствуют элементы подписи (DigestValue/SignatureValue/X509Certificate)")
+
+    digest_b64 = "".join((digest_nodes[0].firstChild.data if digest_nodes[0].firstChild else "").split())
+    sig_b64 = "".join((sigval_nodes[0].firstChild.data if sigval_nodes[0].firstChild else "").split())
+    cert_b64 = "".join((cert_nodes[0].firstChild.data if cert_nodes[0].firstChild else "").split())
+    if not digest_b64 or not sig_b64 or not cert_b64:
+        raise ConfigError("пустые значения DigestValue/SignatureValue/X509Certificate")
+
+    body_c14n = canonicalize_exc(xml_bytes, exclude_tag=(DS_NS, "Signature"))
+    si_c14n = canonicalize_exc(xml_bytes, subset_tag=(DS_NS, "SignedInfo"))
+
+    with tempfile.TemporaryDirectory(prefix="tsl_sig_") as td:
+        td_path = Path(td)
+        body_path = td_path / "body.xml"
+        si_path = td_path / "signedinfo.xml"
+        sig_path = td_path / "sig.bin"
+        cert_path = td_path / "signer.cer"
+        body_path.write_bytes(body_c14n)
+        si_path.write_bytes(si_c14n)
+        cert_path.write_bytes(b64decode_loose(cert_b64))
+
+        expected_digest = b64decode_loose(digest_b64).hex().lower()
+        r = run_cmd([cpverify, "-mk", "-alg", "GR3411_2012_256", str(body_path)])
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout).decode("utf-8", errors="replace").strip()
+            raise ConfigError(f"не удалось вычислить хэш тела XML (cpverify): {err}")
+        actual_digest = (r.stdout or b"").decode("utf-8", errors="replace").strip().lower()
+        for token in actual_digest.replace("\r", " ").replace("\n", " ").split():
+            if len(token) == 64 and all(c in "0123456789abcdef" for c in token):
+                actual_digest = token
+                break
+        if actual_digest != expected_digest:
+            raise ConfigError("хэш XML-документа не совпадает с DigestValue подписи")
+
+        sig_raw = b64decode_loose(sig_b64)
+        if len(sig_raw) != 64:
+            raise ConfigError(f"неожиданная длина SignatureValue: {len(sig_raw)}")
+        sig_le = sig_raw[::-1]
+        sig_path.write_bytes(sig_le)
+
+        r = run_cmd([csptest, "-keyset", "-verify", "GOST12_256", "-in", str(si_path), "-signature", str(sig_path), "-cert", str(cert_path)])
+        if r.returncode != 0:
+            out = (r.stdout or b"").decode("utf-8", errors="replace")
+            err = (r.stderr or b"").decode("utf-8", errors="replace")
+            msg = (out + "\n" + err).strip()
+            msg = "\n".join(msg.splitlines()[:20])
+            raise ConfigError(f"проверка подписи XMLDSig не пройдена: {msg}")
+
+    LOG.info("XMLDSig-подпись перечня подтверждена")
+
+def openssl(*args: str, openssl_bin: str = DEFAULT_OPENSSL, input_bytes: Optional[bytes] = None, ok_codes=(0,)) -> subprocess.CompletedProcess:
+    r = run_cmd([openssl_bin, *args], input_bytes=input_bytes)
+    if r.returncode not in ok_codes:
+        err = (r.stderr or r.stdout).decode("utf-8", errors="replace").strip()
+        raise ConfigError(f"ошибка openssl {' '.join(args[:2])}: {err}")
+    return r
+
+def parse_cert_der(cert_der: bytes, *, openssl_bin: str) -> Dict[str, str]:
+    with tempfile.TemporaryDirectory(prefix="cert_") as td:
+        p = Path(td) / "cert.der"
+        p.write_bytes(cert_der)
+        r = run_cmd([openssl_bin, "x509", "-inform", "DER", "-in", str(p), "-noout", "-text"])
+        if r.returncode != 0:
+            raise ConfigError("сертификат не распознан как X.509 (DER)")
+        text = (r.stdout or b"").decode("utf-8", errors="replace")
+        r2 = run_cmd([openssl_bin, "x509", "-inform", "DER", "-in", str(p), "-noout", "-fingerprint", "-sha1"])
+        fp = ""
+        if r2.returncode == 0:
+            s = (r2.stdout or b"").decode("utf-8", errors="replace").strip()
+            if "=" in s:
+                fp = s.split("=", 1)[1].replace(":", "").strip().lower()
+        if not fp:
+            fp = hashlib.sha1(cert_der).hexdigest()
+        ski = extract_ski_from_text(text)
+        cdp_urls = extract_cdp_urls_from_text(text)
+    return {"fingerprint": fp, "ski": ski, "cdp_urls": "\n".join(cdp_urls)}
+
+def extract_ski_from_text(text: str) -> str:
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if "Subject Key Identifier" in line:
+            for j in range(i + 1, min(i + 4, len(lines))):
+                cand = lines[j].strip()
+                if cand.lower().startswith("keyid:"):
+                    cand = cand.split(":", 1)[1].strip()
+                hexv = "".join(ch for ch in cand if ch in "0123456789abcdefABCDEF")
+                if hexv:
+                    return hexv.lower()
+    return ""
+
+def extract_cdp_urls_from_text(text: str) -> List[str]:
+    urls: List[str] = []
+    in_cdp = False
+    for line in text.splitlines():
+        if "X509v3 CRL Distribution Points" in line:
+            in_cdp = True
+            continue
+        if in_cdp:
+            if line and not line.startswith(" ") and not line.startswith("\t"):
+                if "URI:" not in line:
+                    in_cdp = False
+                    continue
+            m = line.strip()
+            if m.startswith("URI:"):
+                url = m[4:].strip()
+                if url.lower().startswith(("http://", "https://", "ftp://")):
+                    urls.append(url)
+    seen = set()
+    out = []
+    for u in urls:
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+def parse_crl_der(crl_der: bytes, *, openssl_bin: str) -> Dict[str, str]:
+    with tempfile.TemporaryDirectory(prefix="crl_") as td:
+        p = Path(td) / "crl.der"
+        p.write_bytes(crl_der)
+        r = run_cmd([openssl_bin, "crl", "-inform", "DER", "-in", str(p), "-noout", "-text"])
+        if r.returncode != 0:
+            r_pem = run_cmd([openssl_bin, "crl", "-inform", "PEM", "-in", str(p), "-noout", "-text"])
+            if r_pem.returncode != 0:
+                raise ConfigError("CRL не распознан openssl")
+            r_conv = run_cmd([openssl_bin, "crl", "-inform", "PEM", "-in", str(p), "-outform", "DER"])
+            if r_conv.returncode != 0:
+                raise ConfigError("не удалось преобразовать CRL из PEM в DER")
+            crl_der = r_conv.stdout
+            p.write_bytes(crl_der)
+            text = (r_pem.stdout or b"").decode("utf-8", errors="replace")
+        else:
+            text = (r.stdout or b"").decode("utf-8", errors="replace")
+
+        r_issuer = run_cmd([openssl_bin, "crl", "-inform", "DER", "-in", str(p), "-noout", "-issuer_hash"])
+        issuer_hash = (r_issuer.stdout or b"").decode("utf-8", errors="replace").strip().lower() if r_issuer.returncode == 0 else ""
+
+        r_last = run_cmd([openssl_bin, "crl", "-inform", "DER", "-in", str(p), "-noout", "-lastupdate"])
+        last_raw = ""
+        if r_last.returncode == 0:
+            s = (r_last.stdout or b"").decode("utf-8", errors="replace").strip()
+            last_raw = s.split("=", 1)[1].strip() if "=" in s else s
+    aki = extract_aki_from_text(text)
+    this_update = normalize_crl_time(last_raw)
+    return {"aki": aki, "issuer_hash": issuer_hash, "this_update": this_update, "der": ""}
+
+def parse_crl_bytes(data: bytes, *, openssl_bin: str) -> Tuple[bytes, Dict[str, str]]:
+    with tempfile.TemporaryDirectory(prefix="crl_") as td:
+        p = Path(td) / "crl.bin"
+        p.write_bytes(data)
+        r = run_cmd([openssl_bin, "crl", "-inform", "DER", "-in", str(p), "-noout", "-text"])
+        inform = "DER"
+        if r.returncode != 0:
+            r2 = run_cmd([openssl_bin, "crl", "-inform", "PEM", "-in", str(p), "-noout", "-text"])
+            if r2.returncode != 0:
+                raise ConfigError("файл CRL не распознан")
+            inform = "PEM"
+            r = r2
+        text = (r.stdout or b"").decode("utf-8", errors="replace")
+        if inform == "PEM":
+            conv = run_cmd([openssl_bin, "crl", "-inform", "PEM", "-in", str(p), "-outform", "DER"])
+            if conv.returncode != 0:
+                raise ConfigError("не удалось преобразовать CRL в DER")
+            der = conv.stdout
+            p.write_bytes(der)
+        else:
+            der = data
+        aki = extract_aki_from_text(text)
+        r_last = run_cmd([openssl_bin, "crl", "-inform", "DER", "-in", str(p), "-noout", "-lastupdate"])
+        last_raw = ""
+        if r_last.returncode == 0:
+            s = (r_last.stdout or b"").decode("utf-8", errors="replace").strip()
+            last_raw = s.split("=", 1)[1].strip() if "=" in s else s
+        this_update = normalize_crl_time(last_raw)
+        issuer_hash = ""
+        if not aki:
+            r_issuer = run_cmd([openssl_bin, "crl", "-inform", "DER", "-in", str(p), "-noout", "-issuer_hash"])
+            if r_issuer.returncode == 0:
+                issuer_hash = (r_issuer.stdout or b"").decode("utf-8", errors="replace").strip().lower()
+        return der, {"aki": aki, "this_update": this_update, "issuer_hash": issuer_hash}
+
+def extract_aki_from_text(text: str) -> str:
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if "Authority Key Identifier" in line or "X509v3 Authority Key Identifier" in line:
+            for j in range(i + 1, min(i + 5, len(lines))):
+                cand = lines[j].strip()
+                if cand.lower().startswith("keyid:"):
+                    cand = cand.split(":", 1)[1].strip()
+                hexv = "".join(ch for ch in cand if ch in "0123456789abcdefABCDEF")
+                if hexv:
+                    return hexv.lower()
+                if cand.startswith("DirName") or cand.startswith("serial"):
+                    break
+    return ""
+
+def normalize_crl_time(value: str) -> str:
+    v = value.strip()
+    if not v:
+        raise ConfigError("не удалось определить дату thisUpdate CRL")
+    for fmt in ("%b %d %H:%M:%S %Y %Z", "%b %d %H:%M:%S %Y GMT", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            dtv = dt.datetime.strptime(v, fmt)
+            return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        except Exception:
+            pass
+    try:
+        parts = v.replace("GMT", "").strip()
+        dtv = dt.datetime.strptime(" ".join(parts.split()), "%b %d %H:%M:%S %Y")
+        return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    except Exception:
+        pass
+    m = None
+    import re
+    m = re.match(r"([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+(\d{4})", v)
+    if m:
+        try:
+            dtv = dt.datetime.strptime(" ".join(m.groups()), "%b %d %H:%M:%S %Y")
+            return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        except Exception:
+            pass
+    raise ConfigError(f"не удалось разобрать дату CRL: {value}")
+
+def publish_cert(der: bytes, meta: Dict[str, str], out_dir: Path, *, dry_run: bool) -> Tuple[bool, str, List[str]]:
+    ski = meta.get("ski") or ""
+    fp = meta.get("fingerprint") or hashlib.sha1(der).hexdigest()
+    prefix = ski if ski else "noski"
+    name = f"{prefix}_{fp}.cer"
+    cdp_urls = [u for u in (meta.get("cdp_urls") or "").splitlines() if u.strip()]
+
+    if not dry_run:
+        for pat in (f"*_{fp}.cer", f"{fp}.cer"):
+            found = list(out_dir.glob(pat))
+            if found:
+                return False, found[0].name, cdp_urls
+        target = out_dir / name
+        atomic_write_bytes(target, der)
+    return True, name, cdp_urls
+
+def publish_crl(der: bytes, meta: Dict[str, str], out_dir: Path, *, dry_run: bool) -> Tuple[bool, str]:
+    aki = meta.get("aki") or ""
+    issuer_hash = meta.get("issuer_hash") or ""
+    this_update = meta.get("this_update")
+    if not this_update:
+        raise ConfigError("у CRL отсутствует thisUpdate")
+    prefix = aki or issuer_hash
+    if not prefix:
+        raise ConfigError("не удалось определить идентификатор издателя CRL")
+    name = f"{prefix}_{this_update}.crl"
+    if dry_run:
+        return True, name
+    target = out_dir / name
+    if target.exists():
+        try:
+            old = target.read_bytes()
+            if old == der:
+                return False, name
+        except OSError:
+            pass
+    atomic_write_bytes(target, der)
+    return True, name
+
+def collect_existing_cert_cdps(out_dir: Path, *, openssl_bin: str) -> List[str]:
+    urls: List[str] = []
+    if not out_dir.is_dir():
+        return urls
+    for p in out_dir.glob("*.cer"):
+        try:
+            r = run_cmd([openssl_bin, "x509", "-inform", "DER", "-in", str(p), "-noout", "-text"])
+            if r.returncode != 0:
+                continue
+            text = (r.stdout or b"").decode("utf-8", errors="replace")
+            urls.extend(extract_cdp_urls_from_text(text))
+        except Exception:
+            continue
+    return urls
+
+def merge_urls(*lists: List[str]) -> List[str]:
+    seen = set()
+    out = []
+    for lst in lists:
+        for u in lst:
+            u = normalize_url(u)
+            if not u or u in seen:
+                continue
+            if not u.lower().startswith(("http://", "https://", "ftp://")):
+                continue
+            seen.add(u)
+            out.append(u)
+    return out
+
+def build_parser_and_env() -> Tuple[argparse.Namespace, Path]:
+    script_dir = Path(__file__).resolve().parent
+    env = load_dotenv(script_dir / ".env")
+    args = parse_args(sys.argv[1:], env)
+    return args, script_dir
+
+def main(argv: List[str]) -> int:
+    setup_logging()
+    script_dir = Path(__file__).resolve().parent
+    env = load_dotenv(script_dir / ".env")
+    args = parse_args(argv, env)
+
+    out_dir = Path(args.out_dir)
+    cache_dir = Path(args.cache_dir)
+    if args.timeout <= 0:
+        LOG.error("недопустимое значение таймаута")
+        return EXIT_ERROR
+
+    try:
+        ensure_dirs(out_dir, cache_dir, args.dry_run)
+    except Exception as e:
+        LOG.error("не удалось подготовить каталоги: %s", e)
+        return EXIT_ERROR
+
+    lock = FileLock(cache_dir / "lock")
+    if not args.dry_run:
+        try:
+            lock.acquire()
+        except ConfigError as e:
+            LOG.error("%s", e)
+            return EXIT_ERROR
+
+    stop = {"flag": False}
+
+    def _on_signal(signum, frame):
+        stop["flag"] = True
+        raise SystemExit(EXIT_ERROR)
+
+    old_int = signal.signal(signal.SIGINT, _on_signal)
+    old_term = signal.signal(signal.SIGTERM, _on_signal)
+    try:
+        return run(args, out_dir, cache_dir)
+    except ConfigError as e:
+        LOG.error("%s", e)
+        return EXIT_ERROR
+    except SystemExit as e:
+        if e.code in (EXIT_OK, EXIT_PARTIAL, EXIT_ERROR):
+            return int(e.code)
+        return EXIT_ERROR
+    except Exception as e:
+        LOG.error("неожиданная ошибка: %s", e)
+        return EXIT_ERROR
+    finally:
+        signal.signal(signal.SIGINT, old_int)
+        signal.signal(signal.SIGTERM, old_term)
+        if not args.dry_run:
+            lock.release()
+
+def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
+    check_tool(args.openssl, "openssl")
+
+    if args.verify_signature:
+        LOG.info("проверка XMLDSig-подписи включена")
+    else:
+        LOG.warning("проверка XMLDSig-подписи отключена параметром; подлинность перечня не проверяется")
+
+    cache = Cache(cache_dir / "http-cache.tsv")
+    dead_path = cache_dir / "dead-crl-list.txt"
+    dead = {} if args.ignore_dead_crl_list else load_dead_list(dead_path)
+    if dead:
+        LOG.info("перечень недоступных CRL: %s записей", len(dead))
+
+    ca_filter = load_ca_filter(args.ca_urls_file, args.ca_url or [])
+    if ca_filter:
+        LOG.info("фильтр удостоверяющих центров: %s значений", len(ca_filter))
+
+    LOG.info("загрузка перечня: %s", args.url)
+    tsl_cache_path = cache_dir / "tsl-cache.xml"
+    cache_row = cache.get(args.url)
+    conditional = tsl_cache_path.exists()
+    try:
+        code, body, headers = http_fetch(args.url, timeout=args.timeout, insecure=args.insecure,
+                                         cache_row=cache_row, conditional=conditional)
+    except Exception as e:
+        if tsl_cache_path.exists():
+            LOG.warning("не удалось загрузить перечень (%s), используется кэш", e)
+            body = tsl_cache_path.read_bytes()
+            code = 200
+            headers = {}
+        else:
+            raise ConfigError(f"не удалось загрузить перечень: {e}") from e
+
+    if code == 304 and tsl_cache_path.exists():
+        LOG.info("перечень не изменился (HTTP 304), используется кэш")
+        xml_bytes = tsl_cache_path.read_bytes()
+        cache.set(args.url, etag=cache_row.get("etag", ""), last_modified=cache_row.get("last_modified", ""),
+                  sha256=cache_row.get("sha256", sha256_file(tsl_cache_path)), local_file=tsl_cache_path.name)
+        if not args.dry_run:
+            cache.save()
+    elif code == 200:
+        xml_bytes = body
+        new_sha = hashlib.sha256(xml_bytes).hexdigest()
+        if not args.dry_run:
+            atomic_write_bytes(tsl_cache_path, xml_bytes)
+        cache.set(args.url, etag=headers.get("etag", cache_row.get("etag", "")),
+                  last_modified=headers.get("last-modified", cache_row.get("last_modified", "")),
+                  sha256=new_sha, local_file=tsl_cache_path.name)
+        if not args.dry_run:
+            cache.save()
+        LOG.info("перечень загружен (%s байт)", len(xml_bytes))
+    else:
+        if tsl_cache_path.exists():
+            LOG.warning("перечень вернул HTTP %s, используется кэш", code)
+            xml_bytes = tsl_cache_path.read_bytes()
+        else:
+            raise ConfigError(f"не удалось загрузить перечень: HTTP {code}")
+
+    root = parse_tsl(xml_bytes)
+    if args.verify_signature:
+        try:
+            verify_xmldsig(xml_bytes, cprocsp_bin=args.cprocsp_bin)
+        except ConfigError:
+            raise
+        except Exception as e:
+            raise ConfigError(f"ошибка проверки подписи: {e}") from e
+
+    certs, crl_urls = extract_certs_and_crls(root, only_active=args.only_active, ca_filter=ca_filter)
+    total_uc = sum(1 for n in root.iter() if local_name(n.tag) == "УдостоверяющийЦентр")
+    LOG.info("удостоверяющих центров в перечне: %s; выбрано сертификатов: %s; адресов CRL: %s", total_uc, len(certs), len(crl_urls))
+
+    cert_new = 0
+    cert_skipped = 0
+    cert_errors = 0
+    cdp_from_certs: List[str] = []
+    for thumb, data_b64 in certs:
+        try:
+            der = b64decode_loose(data_b64)
+        except Exception as e:
+            LOG.warning("не удалось декодировать сертификат %s: %s", thumb or "<без отпечатка>", e)
+            cert_errors += 1
+            continue
+        try:
+            meta = parse_cert_der(der, openssl_bin=args.openssl)
+        except Exception as e:
+            LOG.warning("пропуск сертификата %s: %s", thumb or "<без отпечатка>", e)
+            cert_errors += 1
+            continue
+        if thumb and meta.get("fingerprint") and thumb.lower() != meta["fingerprint"].lower():
+            pass
+        try:
+            is_new, name, cdp_urls = publish_cert(der, meta, out_dir, dry_run=args.dry_run)
+            if args.cert_cdp:
+                cdp_from_certs.extend(cdp_urls)
+            if is_new:
+                cert_new += 1
+            else:
+                cert_skipped += 1
+        except Exception as e:
+            LOG.warning("не удалось опубликовать сертификат %s: %s", meta.get("fingerprint", ""), e)
+            cert_errors += 1
+
+    if args.cert_cdp and not args.dry_run:
+        cdp_from_certs.extend(collect_existing_cert_cdps(out_dir, openssl_bin=args.openssl))
+
+    all_crl_urls = merge_urls(crl_urls, cdp_from_certs) if args.cert_cdp else merge_urls(crl_urls)
+    LOG.info("итоговый перечень CRL для загрузки: %s", len(all_crl_urls))
+
+    crl_new = 0
+    crl_cached = 0
+    crl_skipped_dead = 0
+    crl_errors = 0
+
+    for url in all_crl_urls:
+        if not args.ignore_dead_crl_list and url in dead:
+            LOG.info("CRL пропущен (в перечне недоступных, код %s): %s", dead.get(url, "?"), url)
+            crl_skipped_dead += 1
+            continue
+
+        row = cache.get(url)
+        local_name_cached = row.get("local_file", "")
+        conditional = False
+        if local_name_cached and not args.dry_run and (out_dir / local_name_cached).exists():
+            conditional = True
+        try:
+            code, body, headers = http_fetch(url, timeout=args.timeout, insecure=args.insecure,
+                                             cache_row=row, conditional=conditional)
+        except Exception as e:
+            LOG.warning("ошибка загрузки CRL %s: %s", url, e)
+            crl_errors += 1
+            continue
+
+        if code == 304 and conditional:
+            LOG.info("CRL не изменился (304): %s", url)
+            cache.set(url, etag=row.get("etag", ""), last_modified=row.get("last_modified", ""),
+                      sha256=row.get("sha256", ""), local_file=local_name_cached)
+            if not args.dry_run:
+                cache.save()
+            crl_cached += 1
+            continue
+
+        if code != 200:
+            LOG.warning("не удалось загрузить CRL (HTTP %s): %s", code, url)
+            mark, head_code = (False, 0)
+            if not args.ignore_dead_crl_list and not args.dry_run:
+                mark, head_code = should_mark_dead(code, url, timeout=args.timeout, insecure=args.insecure)
+            if mark:
+                append_dead(dead_path, url, str(code))
+                dead[url] = str(code)
+                LOG.warning("адрес CRL внесён в перечень недоступных (HTTP %s, подтверждение HEAD %s): %s", code, head_code, url)
+            elif is_permanent_http_error(code):
+                LOG.warning("постоянная ошибка HTTP %s не подтверждена повторной проверкой (HEAD %s), адрес не внесён в перечень недоступных: %s", code, head_code, url)
+            crl_errors += 1
+            continue
+
+        try:
+            der, meta = parse_crl_bytes(body, openssl_bin=args.openssl)
+        except Exception as e:
+            LOG.warning("пропуск CRL (ошибка формата) %s: %s", url, e)
+            crl_errors += 1
+            continue
+
+        try:
+            is_new, name = publish_crl(der, meta, out_dir, dry_run=args.dry_run)
+            if not args.dry_run:
+                cache.set(url, etag=headers.get("etag", ""), last_modified=headers.get("last-modified", ""),
+                          sha256=hashlib.sha256(der).hexdigest(), local_file=name)
+                cache.save()
+            if args.dry_run:
+                LOG.info("CRL (пробный запуск): %s <- %s", name, url)
+                crl_new += 1
+            elif is_new:
+                LOG.info("CRL опубликован: %s <- %s", name, url)
+                crl_new += 1
+            else:
+                LOG.info("CRL без изменений: %s", name)
+                crl_cached += 1
+        except Exception as e:
+            LOG.warning("не удалось опубликовать CRL %s: %s", url, e)
+            crl_errors += 1
+
+    LOG.info("итог: сертификаты новые=%s пропущены=%s ошибки=%s; CRL новые=%s без_изменений=%s пропущены_как_недоступные=%s ошибки=%s",
+             cert_new, cert_skipped, cert_errors, crl_new, crl_cached, crl_skipped_dead, crl_errors)
+
+    if crl_errors > 0 or cert_errors > 0:
+        if crl_errors > 0:
+            return EXIT_PARTIAL
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
