@@ -99,6 +99,8 @@ python3 -m flake8 --config .flake8 .
 python3 -m pylint --rcfile=pyproject.toml *.py
 semgrep scan --config auto --error .
 python3 -m unittest discover -s tests -t . -v
+# либо, при наличии pytest
+pytest3 -m pytest .
 ```
 
 ## Ограничение
