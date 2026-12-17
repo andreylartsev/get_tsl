@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import get_tsl
+from crl import CrlProcessor
+from errors import ConfigError
 
 
 class FakeCache:
@@ -57,7 +58,7 @@ class CrlProcessorTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def make_processor(self, args, *, fetch, parse=ok_parse, publish=ok_publish, cache=None, dead=None):
-        return get_tsl.CrlProcessor(
+        return CrlProcessor(
             args,
             self.out_dir,
             cache or FakeCache(),
@@ -137,7 +138,7 @@ class CrlProcessorTest(unittest.TestCase):
             return 200, b"bad", {}
 
         def parse(data, *, openssl_bin):
-            raise get_tsl.ConfigError("bad format")
+            raise ConfigError("bad format")
 
         proc = self.make_processor(make_args(), fetch=fetch, parse=parse)
         stats = proc.process([["http://a"]])

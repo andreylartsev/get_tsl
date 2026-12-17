@@ -3,5 +3,4 @@ max-line-length = 120
 max-complexity = 15
 extend-ignore = E203,W503
 per-file-ignores =
-    get_tsl.py:E402
     tests/*:E402

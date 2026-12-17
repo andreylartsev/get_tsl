@@ -6,6 +6,7 @@ from xml.dom import minidom
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import xmldsig
+from errors import ConfigError
 
 SIGNATURE = """<ds:Signature>
   <ds:SignedInfo>
@@ -39,7 +40,7 @@ def validate(xml: str) -> tuple[str, str, str]:
 
 class SignatureStructureTest(unittest.TestCase):
     def assertRejected(self, xml: str) -> None:
-        with self.assertRaises(xmldsig.XmlDsigError):
+        with self.assertRaises(ConfigError):
             validate(xml)
 
     def test_valid_structure(self) -> None:

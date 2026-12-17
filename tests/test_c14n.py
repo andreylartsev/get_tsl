@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import xmldsig
+from errors import ConfigError
 
 
 class C14nVectorsTest(unittest.TestCase):
@@ -68,13 +69,13 @@ class C14nVectorsTest(unittest.TestCase):
         )
 
     def test_reject_doctype(self) -> None:
-        with self.assertRaises(xmldsig.XmlDsigError):
+        with self.assertRaises(ConfigError):
             xmldsig.canonicalize_exc(
                 b'<!DOCTYPE a [<!ENTITY x "y">]><a xmlns="urn:x">&x;</a>'
             )
 
     def test_ambiguous_subset_rejected(self) -> None:
-        with self.assertRaises(xmldsig.XmlDsigError):
+        with self.assertRaises(ConfigError):
             xmldsig.canonicalize_exc(
                 b'<root xmlns:x="urn:x"><x:s/><x:s/></root>',
                 subset_tag=("urn:x", "s"),

@@ -10,6 +10,8 @@ from pathlib import Path
 from xml.dom import Node, minidom
 from xml.parsers import expat
 
+from errors import ConfigError
+
 LOG = logging.getLogger("get_tsl.xmldsig")
 
 DS_NS = "http://www.w3.org/2000/09/xmldsig#"
@@ -23,14 +25,10 @@ ALG_GOST_SIGNATURE = (
 ALG_GOST_DIGEST = "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34112012-256"
 
 
-class XmlDsigError(Exception):
-    pass
-
-
 def _reject_unsafe_xml(xml_bytes: bytes) -> None:
     probe = xml_bytes.lower()
     if b"<!doctype" in probe or b"<!entity" in probe:
-        raise XmlDsigError("XML содержит запрещённые декларации (DOCTYPE/ENTITY)")
+        raise ConfigError("XML содержит запрещённые декларации (DOCTYPE/ENTITY)")
 
 
 def _esc_text(s: str) -> str:
@@ -170,12 +168,12 @@ def canonicalize_exc(
     try:
         dom = minidom.parseString(xml_bytes)  # noqa: S318
     except (expat.ExpatError, ValueError, TypeError) as e:
-        raise XmlDsigError(f"не удалось разобрать XML: {e}") from e
+        raise ConfigError(f"не удалось разобрать XML: {e}") from e
     if subset_tag:
         ns, local = subset_tag
         nodes = dom.getElementsByTagNameNS(ns, local)
         if len(nodes) != 1:
-            raise XmlDsigError(
+            raise ConfigError(
                 f"элемент {local}: ожидается ровно один, найдено {len(nodes)}"
             )
         node = nodes[0]
@@ -200,7 +198,7 @@ def _require_single(parent: minidom.Node, local: str, where: str) -> minidom.Ele
         if c.namespaceURI == DS_NS and c.localName == local
     ]
     if len(found) != 1:
-        raise XmlDsigError(
+        raise ConfigError(
             f"{where}: ожидается ровно один ds:{local}, найдено {len(found)}"
         )
     return found[0]
@@ -209,18 +207,18 @@ def _require_single(parent: minidom.Node, local: str, where: str) -> minidom.Ele
 def _reject_unexpected(parent: minidom.Node, allowed: set[str], where: str) -> None:
     for child in _element_children(parent):
         if child.namespaceURI != DS_NS or child.localName not in allowed:
-            raise XmlDsigError(f"{where}: неожиданный элемент {child.tagName}")
+            raise ConfigError(f"{where}: неожиданный элемент {child.tagName}")
 
 
 def _require_no_elements(node: minidom.Node, where: str) -> None:
     if _element_children(node):
-        raise XmlDsigError(f"{where}: неожиданный вложенный элемент")
+        raise ConfigError(f"{where}: неожиданный вложенный элемент")
 
 
 def _require_algorithm(node: minidom.Element, expected: str, where: str) -> None:
     actual = node.getAttribute("Algorithm")
     if actual != expected:
-        raise XmlDsigError(f"{where}: неподдерживаемый алгоритм {actual!r}")
+        raise ConfigError(f"{where}: неподдерживаемый алгоритм {actual!r}")
 
 
 def _node_text(node: minidom.Node, where: str) -> str:
@@ -230,7 +228,7 @@ def _node_text(node: minidom.Node, where: str) -> str:
             parts.append(child.data)
     value = "".join("".join(parts).split())
     if not value:
-        raise XmlDsigError(f"{where}: пустое значение")
+        raise ConfigError(f"{where}: пустое значение")
     return value
 
 
@@ -253,7 +251,7 @@ def validate_signature_structure(dom: minidom.Document) -> tuple[str, str, str]:
     for local, count in expected.items():
         actual = len(dom.getElementsByTagNameNS(DS_NS, local))
         if actual != count:
-            raise XmlDsigError(
+            raise ConfigError(
                 f"неоднозначная структура подписи: ds:{local} найдено {actual}, "
                 f"ожидается {count}"
             )
@@ -278,7 +276,7 @@ def validate_signature_structure(dom: minidom.Document) -> tuple[str, str, str]:
 
     reference = _require_single(signed_info, "Reference", "SignedInfo")
     if reference.getAttribute("URI") != "":
-        raise XmlDsigError(
+        raise ConfigError(
             "Reference URI должен указывать на весь документ (пустой URI)"
         )
     _reject_unexpected(
@@ -321,17 +319,17 @@ def _decode_b64(value: str, where: str) -> bytes:
     try:
         return base64.b64decode(compact, validate=False)
     except ValueError as e:
-        raise XmlDsigError(f"{where}: ошибка декодирования Base64: {e}") from e
+        raise ConfigError(f"{where}: ошибка декодирования Base64: {e}") from e
 
 
 def _check_tool(path: str, name: str) -> None:
     p = Path(path)
     if p.is_absolute():
         if not p.exists() or not os.access(p, os.X_OK):
-            raise XmlDsigError(f"не найден исполняемый файл {name}: {path}")
+            raise ConfigError(f"не найден исполняемый файл {name}: {path}")
         return
     if shutil.which(path) is None:
-        raise XmlDsigError(f"не найден исполняемый файл {name}: {path}")
+        raise ConfigError(f"не найден исполняемый файл {name}: {path}")
 
 
 def _run_cmd(args: list[str], *, timeout: int = 120) -> subprocess.CompletedProcess:
@@ -351,7 +349,7 @@ def verify_signature(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
     try:
         dom = minidom.parseString(xml_bytes)  # noqa: S318
     except (expat.ExpatError, ValueError, TypeError) as e:
-        raise XmlDsigError(f"не удалось разобрать XML для проверки подписи: {e}") from e
+        raise ConfigError(f"не удалось разобрать XML для проверки подписи: {e}") from e
 
     digest_b64, sig_b64, cert_b64 = validate_signature_structure(dom)
 
@@ -374,7 +372,7 @@ def verify_signature(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
             err = (result.stderr or result.stdout).decode(
                 "utf-8", errors="replace"
             ).strip()
-            raise XmlDsigError(f"не удалось вычислить хэш тела XML (cpverify): {err}")
+            raise ConfigError(f"не удалось вычислить хэш тела XML (cpverify): {err}")
         actual_digest = (
             (result.stdout or b"").decode("utf-8", errors="replace").strip().lower()
         )
@@ -383,11 +381,11 @@ def verify_signature(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
                 actual_digest = token
                 break
         if actual_digest != expected_digest:
-            raise XmlDsigError("хэш XML-документа не совпадает с DigestValue подписи")
+            raise ConfigError("хэш XML-документа не совпадает с DigestValue подписи")
 
         sig_raw = _decode_b64(sig_b64, "SignatureValue")
         if len(sig_raw) != 64:
-            raise XmlDsigError(f"неожиданная длина SignatureValue: {len(sig_raw)}")
+            raise ConfigError(f"неожиданная длина SignatureValue: {len(sig_raw)}")
         sig_path.write_bytes(sig_raw[::-1])
 
         result = _run_cmd(
@@ -408,6 +406,6 @@ def verify_signature(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
             out = (result.stdout or b"").decode("utf-8", errors="replace")
             err = (result.stderr or b"").decode("utf-8", errors="replace")
             msg = "\n".join((out + "\n" + err).strip().splitlines()[:20])
-            raise XmlDsigError(f"проверка подписи XMLDSig не пройдена: {msg}")
+            raise ConfigError(f"проверка подписи XMLDSig не пройдена: {msg}")
 
     LOG.info("XMLDSig-подпись перечня подтверждена")

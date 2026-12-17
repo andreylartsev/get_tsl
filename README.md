@@ -13,6 +13,20 @@
 - Хранение ограниченного числа последних версий CRL на издателя (`--crl-keep`, по умолчанию 2) и дедупликация идентичного содержимого по SHA-256.
 - Атомарная запись файлов, блокировка параллельного запуска, режим пробного запуска.
 
+## Структура проекта
+
+- `get_tsl.py` — тонкая точка входа и оркестрация (`main`/`run`).
+- `config.py` — константы, чтение `.env`, параметры командной строки, настройка логирования.
+- `errors.py` — общее исключение `ConfigError`.
+- `netio.py` — проверка URL, HTTP-загрузка, перенаправления, лимиты размера ответов, работа с перечнем недоступных адресов.
+- `procs.py` — вызовы внешних утилит (`openssl`, `cpverify`, `csptest`), проверка наличия и таймауты.
+- `storage.py` — каталоги, атомарная запись, блокировка, кэш HTTP, перечень недоступных адресов.
+- `tslparse.py` — разбор перечня, фильтрация, извлечение сертификатов и групп адресов CRL.
+- `certs.py` — разбор сертификатов, извлечение CDP, публикация сертификатов.
+- `crl.py` — разбор и публикация CRL, хранение версий, компонент `CrlProcessor`.
+- `fetch.py` — загрузка и кэширование перечня.
+- `xmldsig.py` — канонизация Exc-C14N и проверка подписи XMLDSig (использует общий `ConfigError`).
+
 ## Требования
 
 - Python 3.10+ (стандартная библиотека).
@@ -80,9 +94,10 @@ python3 get_tsl.py --help
 ## Проверки для разработки
 
 ```bash
-ruff check --config pyproject.toml get_tsl.py xmldsig.py tests
-python3 -m flake8 --config .flake8 get_tsl.py xmldsig.py tests
-semgrep scan --config auto --error get_tsl.py xmldsig.py
+ruff check --config pyproject.toml .
+python3 -m flake8 --config .flake8 .
+python3 -m pylint --rcfile=pyproject.toml *.py
+semgrep scan --config auto --error .
 python3 -m unittest discover -s tests -t . -v
 ```
 

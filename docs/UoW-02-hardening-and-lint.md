@@ -4,7 +4,7 @@
 
 # Статус
 
-Реализовано частично. Выполнены пункты статического анализа, ограничения размера ответов, безопасного разбора XML, таймаутов внешних команд, проверки имён файлов кэша, предупреждения при отключении TLS и документации. Строгая проверка структуры XMLDSig и корректность канонизации вынесены в UoW-03. Дополнительно в задачу включены снижение сложности `run()`, включение проверок сложности (Ruff `C90`, Pylint `R0912`/`R0914`/`R0915`) и разделение монолитного `get_tsl.py` на модули; эти пункты пока не реализованы.
+Реализовано (в части, не вынесенной в другие задачи). Выполнены статический анализ, ограничения размера ответов, безопасный разбор XML, таймауты внешних команд, проверки имён файлов кэша, предупреждение при отключении TLS, снижение сложности `run()`, включение проверок сложности (Ruff `C90`, Pylint `R0912`/`R0914`/`R0915`), модульное разделение `get_tsl.py` и тесты компонента обработки CRL. Строгая проверка XMLDSig и канонизация — в UoW-03; замена канонизации на `lxml` — в UoW-06.
 
 # Требования
 
@@ -80,13 +80,13 @@
 | Модуль | Содержимое |
 | --- | --- |
 | `errors` | `ConfigError` |
-| `config` | константы `DEFAULT_*`, `EXIT_*`; `load_dotenv`, `env_get`, `env_int`, `as_bool`, `setup_logging`, `parse_args` |
+| `config` | константы `DEFAULT_*` (включая `DEFAULT_CRL_KEEP`), `EXIT_*`; `load_dotenv`, `env_get`, `env_int`, `as_bool`, `setup_logging`, `parse_args` |
 | `netio` | `USER_AGENT`, `MAX_TSL_BYTES`, `MAX_CRL_BYTES`; `validate_url`, `_SafeRedirectHandler`, `_read_limited`, `_build_opener`, `http_fetch`, `http_head`, `is_permanent_http_error`, `should_mark_dead` |
 | `procs` | `run_cmd`, `check_tool`, `openssl` |
 | `storage` | `ensure_dirs`, `sha256_file`, `atomic_write_bytes`, `FileLock`, `Cache`, `load_dead_list`, `append_dead` |
 | `tslparse` | `local_name`, `find_first_text`, `find_all_text`, `_reject_unsafe_xml`, `parse_tsl`, `normalize_url`, `load_ca_filter`, `iter_ca_nodes`, `_normalize_group`, `extract_certs_and_crls` |
 | `certs` | `b64decode_loose`, `parse_cert_der`, `extract_ski_from_text`, `extract_cdp_urls_from_text`, `collect_existing_cert_cdps`, `publish_cert`, `publish_certificates`, `CertStats` |
-| `crl` | `DEFAULT_CRL_KEEP`, `CRL_VERSION_RE`, `ISSUER_PREFIX_RE`; `parse_crl_bytes`, `extract_aki_from_text`, `normalize_crl_time`, `_crl_version_sort_key`, `prune_crl_versions`, `publish_crl`, `CrlStats`, `CrlProcessor` |
+| `crl` | `CRL_VERSION_RE`, `ISSUER_PREFIX_RE`; `parse_crl_bytes`, `extract_aki_from_text`, `normalize_crl_time`, `_crl_version_sort_key`, `prune_crl_versions`, `publish_crl`, `CrlStats`, `CrlProcessor` |
 | `fetch` | `fetch_tsl` |
 | `xmldsig` | канонизация и проверка подписи (уже выделен) |
 | `get_tsl` | `_load_args`, `_validate_args`, `_acquire_lock`, `_run_with_signals`, `main`, `run` |
@@ -162,7 +162,7 @@
 
 # Шаги для тестирования
 
-1. Запустить `ruff check .`, `flake8 .`, `pylint get_tsl.py xmldsig.py`, `semgrep scan --config auto`.
+1. Запустить `ruff check .`, `flake8 .`, `pylint --rcfile=pyproject.toml *.py`, `semgrep scan --config auto`.
 2. Выполнить пробный запуск на реальном перечне с включённой проверкой подписи.
 3. Проверить обработку повреждённого XML, XML с несколькими `Signature`/`Reference`, неверным `DigestValue`/`SignatureValue`.
 4. Проверить ограничение размера ответа и таймаут внешней команды.
