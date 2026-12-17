@@ -6,6 +6,12 @@ DS_NS = "http://www.w3.org/2000/09/xmldsig#"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
 
 
+def _reject_unsafe_xml(xml_bytes: bytes) -> None:
+    probe = xml_bytes.lower()
+    if b"<!doctype" in probe or b"<!entity" in probe:
+        raise ValueError("XML содержит запрещённые декларации (DOCTYPE/ENTITY)")
+
+
 def _esc_text(s: str) -> str:
     return (
         s.replace("&", "&amp;")
@@ -147,7 +153,9 @@ def canonicalize_exc(
     exclude_tag: tuple[str, str] | None = None,
     subset_tag: tuple[str, str] | None = None,
 ) -> bytes:
-    dom = minidom.parseString(xml_bytes)
+    _reject_unsafe_xml(xml_bytes)
+    # DOCTYPE/ENTITY отклоняются _reject_unsafe_xml выше
+    dom = minidom.parseString(xml_bytes)  # noqa: S318
     if subset_tag:
         ns, local = subset_tag
         nodes = dom.getElementsByTagNameNS(ns, local)

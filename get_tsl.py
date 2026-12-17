@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import http.client
 import logging
 import os
 import shutil
@@ -20,6 +22,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from pathlib import Path
 from xml.dom import minidom
+from xml.parsers import expat
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -186,10 +189,8 @@ def atomic_write_bytes(target: Path, data: bytes) -> None:
         os.replace(tmp, target)
     finally:
         if tmp.exists():
-            try:
+            with contextlib.suppress(OSError):
                 tmp.unlink()
-            except OSError:
-                pass
 
 
 class FileLock:
@@ -291,10 +292,8 @@ class Cache:
             os.replace(tmp, self.path)
         finally:
             if tmp.exists():
-                try:
+                with contextlib.suppress(OSError):
                     tmp.unlink()
-                except OSError:
-                    pass
 
 
 def load_dead_list(path: Path) -> dict[str, str]:
@@ -379,7 +378,8 @@ def http_fetch(
             headers["If-Modified-Since"] = lm
     validate_url(url)
     # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-    req = urllib.request.Request(
+    # схема проверена validate_url (только http/https)
+    req = urllib.request.Request(  # noqa: S310
         url, headers=headers, method="GET"
     )
     opener = _build_opener(insecure=insecure)
@@ -392,7 +392,7 @@ def http_fetch(
         body = b""
         try:
             body = _read_limited(e, min(max_bytes, 1024 * 1024))
-        except Exception as ex:
+        except (OSError, http.client.HTTPException, ConfigError) as ex:
             LOG.debug("не удалось прочитать тело HTTP-ошибки: %s", ex)
         info = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
         return e.code, body, info
@@ -401,7 +401,8 @@ def http_fetch(
 def http_head(url: str, *, timeout: int, insecure: bool) -> int:
     validate_url(url)
     # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-    req = urllib.request.Request(
+    # схема проверена validate_url (только http/https)
+    req = urllib.request.Request(  # noqa: S310
         url, headers={"User-Agent": USER_AGENT}, method="HEAD"
     )
     opener = _build_opener(insecure=insecure)
@@ -410,7 +411,8 @@ def http_head(url: str, *, timeout: int, insecure: bool) -> int:
             return resp.getcode() or 200
     except urllib.error.HTTPError as e:
         return e.code
-    except Exception:
+    except (OSError, http.client.HTTPException) as e:
+        LOG.debug("HEAD %s: %s", url, e)
         return 0
 
 
@@ -438,7 +440,10 @@ def should_mark_dead(
 def run_cmd(
     args: list[str], *, input_bytes: bytes | None = None, timeout: int = 120
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(args, input=input_bytes, capture_output=True, timeout=timeout, check=False)
+    # запускаются фиксированные утилиты (openssl/cpverify/csptest), без shell
+    return subprocess.run(  # noqa: S603
+        args, input=input_bytes, capture_output=True, timeout=timeout, check=False
+    )
 
 
 def check_tool(path: str, name: str) -> None:
@@ -471,7 +476,7 @@ def find_all_text(elem: ET.Element, name: str) -> list[str]:
 
 
 def _reject_unsafe_xml(xml_bytes: bytes) -> None:
-    probe = xml_bytes[:20000].lower()
+    probe = xml_bytes.lower()
     if b"<!doctype" in probe or b"<!entity" in probe:
         raise ConfigError("XML содержит запрещённые декларации (DOCTYPE/ENTITY)")
 
@@ -479,7 +484,8 @@ def _reject_unsafe_xml(xml_bytes: bytes) -> None:
 def parse_tsl(xml_bytes: bytes) -> ET.Element:
     _reject_unsafe_xml(xml_bytes)
     try:
-        root = ET.fromstring(xml_bytes)
+        # DOCTYPE/ENTITY отклоняются _reject_unsafe_xml выше
+        root = ET.fromstring(xml_bytes)  # noqa: S314
     except ET.ParseError as e:
         raise ConfigError(f"не удалось разобрать XML-перечень: {e}") from e
     if local_name(root.tag) != "АккредитованныеУдостоверяющиеЦентры":
@@ -576,7 +582,7 @@ def b64decode_loose(s: str) -> bytes:
     compact += "=" * pad
     try:
         return base64.b64decode(compact, validate=False)
-    except Exception as e:
+    except ValueError as e:
         raise ConfigError(f"ошибка декодирования Base64: {e}") from e
 
 
@@ -682,9 +688,11 @@ def verify_xmldsig(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
     check_tool(cpverify, "cpverify")
     check_tool(csptest, "csptest")
 
+    _reject_unsafe_xml(xml_bytes)
     try:
-        dom = minidom.parseString(xml_bytes)
-    except Exception as e:
+        # DOCTYPE/ENTITY отклоняются _reject_unsafe_xml выше
+        dom = minidom.parseString(xml_bytes)  # noqa: S318
+    except (expat.ExpatError, ValueError, TypeError) as e:
         raise ConfigError(f"не удалось разобрать XML для проверки подписи: {e}") from e
     sigs = dom.getElementsByTagNameNS(DS_NS, "Signature")
     if not sigs:
@@ -955,16 +963,16 @@ def normalize_crl_time(value: str) -> str:
         try:
             dtv = dt.datetime.strptime(v, fmt)
             return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        except Exception:
-            pass
+        except ValueError:
+            continue
     # OpenSSL "Dec 15 09:05:15 2026 GMT" / locale-dependent; normalize spaces and optional TZ
     cleaned = " ".join(v.replace("GMT", "UTC").replace("Z", "UTC").split())
     for fmt in ("%b %d %H:%M:%S %Y %Z", "%b %d %H:%M:%S %Y"):
         try:
             dtv = dt.datetime.strptime(cleaned.replace(" UTC", ""), "%b %d %H:%M:%S %Y")
             return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        except Exception:
-            pass
+        except ValueError:
+            continue
     m = None
     import re
 
@@ -973,7 +981,7 @@ def normalize_crl_time(value: str) -> str:
         try:
             dtv = dt.datetime.strptime(" ".join(m.groups()), "%b %d %H:%M:%S %Y")
             return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        except Exception:
+        except ValueError:
             pass
     raise ConfigError(f"не удалось разобрать дату CRL: {value}")
 
@@ -1018,8 +1026,8 @@ def publish_crl(
             old = target.read_bytes()
             if old == der:
                 return False, name
-        except OSError:
-            pass
+        except OSError as e:
+            LOG.debug("не удалось прочитать существующий CRL %s: %s", target, e)
     atomic_write_bytes(target, der)
     return True, name
 
@@ -1046,7 +1054,8 @@ def collect_existing_cert_cdps(out_dir: Path, *, openssl_bin: str) -> list[str]:
                 continue
             text = (r.stdout or b"").decode("utf-8", errors="replace")
             urls.extend(extract_cdp_urls_from_text(text))
-        except Exception:
+        except (OSError, subprocess.SubprocessError) as e:
+            LOG.debug("пропуск сертификата %s при поиске CDP: %s", p, e)
             continue
     return urls
 
@@ -1080,7 +1089,7 @@ def main(argv: list[str]) -> int:
 
     try:
         ensure_dirs(out_dir, cache_dir, args.dry_run)
-    except Exception as e:
+    except OSError as e:
         LOG.error("не удалось подготовить каталоги: %s", e)
         return EXIT_ERROR
 
@@ -1106,7 +1115,8 @@ def main(argv: list[str]) -> int:
         if e.code in (EXIT_OK, EXIT_PARTIAL, EXIT_ERROR):
             return int(e.code)
         return EXIT_ERROR
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        # верхнеуровневая защита CLI: ошибка журналируется без трассировки
         LOG.error("неожиданная ошибка: %s", e)
         return EXIT_ERROR
     finally:
@@ -1151,7 +1161,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
             conditional=conditional,
             max_bytes=MAX_TSL_BYTES,
         )
-    except Exception as e:
+    except (OSError, http.client.HTTPException) as e:
         if tsl_cache_path.exists():
             LOG.warning("не удалось загрузить перечень (%s), используется кэш", e)
             body = tsl_cache_path.read_bytes()
@@ -1202,7 +1212,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
             verify_xmldsig(xml_bytes, cprocsp_bin=args.cprocsp_bin)
         except ConfigError:
             raise
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError) as e:
             raise ConfigError(f"ошибка проверки подписи: {e}") from e
 
     certs, crl_urls = extract_certs_and_crls(
@@ -1223,7 +1233,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
     for thumb, data_b64 in certs:
         try:
             der = b64decode_loose(data_b64)
-        except Exception as e:
+        except ConfigError as e:
             LOG.warning(
                 "не удалось декодировать сертификат %s: %s",
                 thumb or "<без отпечатка>",
@@ -1233,7 +1243,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
             continue
         try:
             meta = parse_cert_der(der, openssl_bin=args.openssl)
-        except Exception as e:
+        except (ConfigError, OSError, subprocess.SubprocessError) as e:
             LOG.warning("пропуск сертификата %s: %s", thumb or "<без отпечатка>", e)
             cert_errors += 1
             continue
@@ -1242,7 +1252,11 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
             and meta.get("fingerprint")
             and thumb.lower() != meta["fingerprint"].lower()
         ):
-            pass
+            LOG.warning(
+                "отпечаток сертификата не совпал: перечень=%s вычислено=%s",
+                thumb,
+                meta["fingerprint"],
+            )
         try:
             is_new, name, cdp_urls = publish_cert(
                 der, meta, out_dir, dry_run=args.dry_run
@@ -1253,7 +1267,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
                 cert_new += 1
             else:
                 cert_skipped += 1
-        except Exception as e:
+        except (ConfigError, OSError) as e:
             LOG.warning(
                 "не удалось опубликовать сертификат %s: %s",
                 meta.get("fingerprint", ""),
@@ -1313,7 +1327,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
                 cache_row=row,
                 conditional=conditional,
             )
-        except Exception as e:
+        except (OSError, http.client.HTTPException, ConfigError) as e:
             LOG.warning("ошибка загрузки CRL %s: %s", url, e)
             crl_errors += 1
             continue
@@ -1360,7 +1374,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
 
         try:
             der, meta = parse_crl_bytes(body, openssl_bin=args.openssl)
-        except Exception as e:
+        except (ConfigError, OSError, subprocess.SubprocessError) as e:
             LOG.warning("пропуск CRL (ошибка формата) %s: %s", url, e)
             crl_errors += 1
             continue
@@ -1385,7 +1399,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
             else:
                 LOG.info("CRL без изменений: %s", name)
                 crl_cached += 1
-        except Exception as e:
+        except (ConfigError, OSError) as e:
             LOG.warning("не удалось опубликовать CRL %s: %s", url, e)
             crl_errors += 1
 
