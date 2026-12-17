@@ -1,0 +1,33 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "PIE", "PLW", "RUF"]
+ignore = [
+  "BLE001",   # controlled broad exceptions with logging
+  "S110",
+  "S112",
+  "PLW1510",
+  "UP017",    # datetime.UTC unavailable on Python 3.10 target
+  "RUF001",
+  "RUF002",
+  "RUF003",
+  "SIM105",
+  "B007",
+  "PLW2901",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"get_tsl.py" = ["E402"]
+
+[tool.pylint.main]
+py-version = "3.10"
+
+[tool.pylint."messages control"]
+disable = [
+  "C0114", "C0115", "C0116",
+  "C0301", "C0103",
+  "R0912", "R0913", "R0914", "R0915", "R0911",
+  "W0718", "R0801",
+]
