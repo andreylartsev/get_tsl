@@ -152,4 +152,48 @@ crontab -e
 - используйте абсолютные пути к `python3`, сценарию и каталогам;
 - каталог для журнала должен существовать и быть доступен на запись;
 - файл `.env` должен лежать рядом с `get_tsl.py` (или передайте параметры через аргументы);
-- при необходимости ротации журнала настройте `logrotate`.
+- при необходимости ротации журнала настройте `logrotate` (см. ниже).
+
+### Ротация журналов
+
+Сценарий пишет журнал в стандартный поток ошибок, а cron перенаправляет его в файл. Так как процесс может держать файл открытым во время выполнения, для ротации используйте `logrotate` с `copytruncate`.
+
+1. Создайте файл `/etc/logrotate.d/get-tsl`:
+
+```text
+/var/log/get-tsl.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+```
+
+Пояснения:
+- `copytruncate` копирует журнал и обнуляет исходный файл, не требуя перезапуска сценария;
+- `rotate 14` — хранить 14 архивных копий;
+- `delaycompress` — сжимать архив на следующем цикле, чтобы не мешать записи;
+- `missingok`/`notifempty` — не считать ошибкой отсутствие или пустой журнал.
+
+2. Проверьте конфигурацию и при необходимости выполните ротацию вручную:
+
+```bash
+sudo logrotate --debug /etc/logrotate.d/get-tsl
+sudo logrotate --force /etc/logrotate.d/get-tsl
+```
+
+Альтернатива — отдельный файл на каждый запуск. В crontab символ `%` нужно экранировать:
+
+```cron
+15 3 * * * /usr/bin/python3 /opt/get-tsl/get_tsl.py --out-dir /var/lib/get-tsl/out --cache-dir /var/lib/get-tsl/cache >> /var/log/get-tsl-$(date +\%Y\%m\%d).log 2>&1
+```
+
+Очистку старых файлов можно выполнять отдельной задачей, например в `/etc/cron.daily/get-tsl-clean`:
+
+```bash
+#!/bin/sh
+find /var/log -maxdepth 1 -name 'get-tsl-*.log' -mtime +14 -delete
+```
