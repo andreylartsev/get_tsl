@@ -9,3 +9,5 @@ __pycache__/
 *.pyc
 /out/
 /cache/
+/.ruff_cache/
+
