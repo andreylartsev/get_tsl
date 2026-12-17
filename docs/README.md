@@ -9,6 +9,7 @@
 | [UoW-03](UoW-03-xmldsig-strict-validation.md) | Строгая проверка XMLDSig и корректность канонизации | Реализовано |
 | [UoW-04](UoW-04-crl-alternative-urls.md) | Альтернативные адреса CRL в одной группе | Реализовано |
 | [UoW-05](UoW-05-crl-retention.md) | Хранение N последних версий CRL и дедупликация по SHA-256 | Реализовано |
+| [UoW-06](UoW-06-lxml-canonicalization.md) | Канонизация Exc-C14N через `lxml` | Черновик (не реализовано) |
 
 ## Пояснения к статусам
 
