@@ -22,13 +22,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from pathlib import Path
-from xml.dom import minidom
-from xml.parsers import expat
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from c14n import canonicalize_exc
+import xmldsig
 
 DEFAULT_URL = "https://e-trust.gosuslugi.ru/app/scc/portal/api/v1/portal/ca/getxml"
 DEFAULT_TIMEOUT = 60
@@ -36,7 +34,6 @@ DEFAULT_OUT_DIR = "./out"
 DEFAULT_CACHE_DIR = "./cache"
 DEFAULT_CPROCSP_BIN = "/opt/cprocsp/bin/amd64"
 DEFAULT_OPENSSL = "openssl"
-DS_NS = "http://www.w3.org/2000/09/xmldsig#"
 USER_AGENT = "get-tsl/1.0"
 MAX_TSL_BYTES = 50 * 1024 * 1024
 MAX_CRL_BYTES = 20 * 1024 * 1024
@@ -622,198 +619,6 @@ def b64decode_loose(s: str) -> bytes:
         raise ConfigError(f"ошибка декодирования Base64: {e}") from e
 
 
-def _exc_c14n_escape_text(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\r", "&#xD;")
-    )
-
-
-def _exc_c14n_escape_attr(text: str) -> str:
-    return (
-        _exc_c14n_escape_text(text)
-        .replace('"', "&quot;")
-        .replace("\t", "&#x9;")
-        .replace("\n", "&#xA;")
-    )
-
-
-def _qname(tag: str) -> tuple[str | None, str]:
-    if tag.startswith("{"):
-        uri, local = tag[1:].split("}", 1)
-        return uri, local
-    return None, tag
-
-
-def _render_exc_c14n(
-    node: ET.Element, declared: dict[str | None, str], prefixes: dict[str, str]
-) -> str:
-    out: list[str] = []
-    uri, local = _qname(node.tag)
-
-    my_decl: list[tuple[str, str]] = []
-
-    def ensure_ns(ns_uri: str | None, attr: bool = False) -> str:
-        if ns_uri is None:
-            return ""
-        if attr and ns_uri == "http://www.w3.org/XML/1998/namespace":
-            return "xml"
-        pfx = prefixes.get(ns_uri)
-        if pfx is None:
-            pfx = declared.get(ns_uri)
-        if pfx is None:
-            pfx = "ns" + str(len(prefixes))
-            prefixes[ns_uri] = pfx
-        if declared.get(ns_uri) != pfx:
-            my_decl.append((pfx, ns_uri))
-            declared[ns_uri] = pfx
-        return pfx
-
-    elem_pfx = ensure_ns(uri, attr=False) if uri is not None else ""
-    attr_parts: list[tuple[str, str, str, str]] = []
-    for k, v in node.attrib.items():
-        a_uri, a_local = _qname(k)
-        if a_uri is None:
-            attr_parts.append(("", a_local, v, ""))
-        else:
-            apfx = ensure_ns(a_uri, attr=True)
-            attr_parts.append((a_uri, a_local, v, apfx))
-
-    qn = f"{elem_pfx}:{local}" if elem_pfx else local
-    out.append("<")
-    out.append(qn)
-
-    ns_decls = []
-    for pfx, ns_uri in my_decl:
-        ns_decls.append((pfx, ns_uri))
-    ns_decls.sort(key=lambda x: (0, "") if x[0] == "" else (1, x[0]))
-    for pfx, ns_uri in ns_decls:
-        if pfx == "":
-            out.append(f' xmlns="{_exc_c14n_escape_attr(ns_uri)}"')
-        else:
-            out.append(f' xmlns:{pfx}="{_exc_c14n_escape_attr(ns_uri)}"')
-
-    def attr_sort_key(x):
-        ns_uri, a_local, _v, _p = x
-        return (ns_uri, a_local)
-
-    attr_parts.sort(key=attr_sort_key)
-    for ns_uri, a_local, v, pfx in attr_parts:
-        aqn = f"{pfx}:{a_local}" if pfx else a_local
-        out.append(f' {aqn}="{_exc_c14n_escape_attr(v)}"')
-
-    out.append(">")
-
-    if node.text:
-        out.append(_exc_c14n_escape_text(node.text))
-    for child in node:
-        child_declared = dict(declared)
-        child_prefixes = dict(prefixes)
-        out.append(_render_exc_c14n(child, child_declared, child_prefixes))
-        if child.tail:
-            out.append(_exc_c14n_escape_text(child.tail))
-    out.append(f"</{qn}>")
-    return "".join(out)
-
-
-def verify_xmldsig(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
-    cpverify = str(Path(cprocsp_bin) / "cpverify")
-    csptest = str(Path(cprocsp_bin) / "csptest")
-    check_tool(cpverify, "cpverify")
-    check_tool(csptest, "csptest")
-
-    _reject_unsafe_xml(xml_bytes)
-    try:
-        # DOCTYPE/ENTITY отклоняются _reject_unsafe_xml выше
-        dom = minidom.parseString(xml_bytes)  # noqa: S318
-    except (expat.ExpatError, ValueError, TypeError) as e:
-        raise ConfigError(f"не удалось разобрать XML для проверки подписи: {e}") from e
-    sigs = dom.getElementsByTagNameNS(DS_NS, "Signature")
-    if not sigs:
-        raise ConfigError("в XML отсутствует элемент XMLDSig Signature")
-    signed_info_nodes = dom.getElementsByTagNameNS(DS_NS, "SignedInfo")
-    if not signed_info_nodes:
-        raise ConfigError("в XML отсутствует элемент SignedInfo")
-    digest_nodes = dom.getElementsByTagNameNS(DS_NS, "DigestValue")
-    sigval_nodes = dom.getElementsByTagNameNS(DS_NS, "SignatureValue")
-    cert_nodes = dom.getElementsByTagNameNS(DS_NS, "X509Certificate")
-    if not digest_nodes or not sigval_nodes or not cert_nodes:
-        raise ConfigError(
-            "в XML отсутствуют элементы подписи (DigestValue/SignatureValue/X509Certificate)"
-        )
-
-    digest_b64 = "".join(
-        (digest_nodes[0].firstChild.data if digest_nodes[0].firstChild else "").split()
-    )
-    sig_b64 = "".join(
-        (sigval_nodes[0].firstChild.data if sigval_nodes[0].firstChild else "").split()
-    )
-    cert_b64 = "".join(
-        (cert_nodes[0].firstChild.data if cert_nodes[0].firstChild else "").split()
-    )
-    if not digest_b64 or not sig_b64 or not cert_b64:
-        raise ConfigError("пустые значения DigestValue/SignatureValue/X509Certificate")
-
-    body_c14n = canonicalize_exc(xml_bytes, exclude_tag=(DS_NS, "Signature"))
-    si_c14n = canonicalize_exc(xml_bytes, subset_tag=(DS_NS, "SignedInfo"))
-
-    with tempfile.TemporaryDirectory(prefix="tsl_sig_") as td:
-        td_path = Path(td)
-        body_path = td_path / "body.xml"
-        si_path = td_path / "signedinfo.xml"
-        sig_path = td_path / "sig.bin"
-        cert_path = td_path / "signer.cer"
-        body_path.write_bytes(body_c14n)
-        si_path.write_bytes(si_c14n)
-        cert_path.write_bytes(b64decode_loose(cert_b64))
-
-        expected_digest = b64decode_loose(digest_b64).hex().lower()
-        r = run_cmd([cpverify, "-mk", "-alg", "GR3411_2012_256", str(body_path)])
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout).decode("utf-8", errors="replace").strip()
-            raise ConfigError(f"не удалось вычислить хэш тела XML (cpverify): {err}")
-        actual_digest = (
-            (r.stdout or b"").decode("utf-8", errors="replace").strip().lower()
-        )
-        for token in actual_digest.replace("\r", " ").replace("\n", " ").split():
-            if len(token) == 64 and all(c in "0123456789abcdef" for c in token):
-                actual_digest = token
-                break
-        if actual_digest != expected_digest:
-            raise ConfigError("хэш XML-документа не совпадает с DigestValue подписи")
-
-        sig_raw = b64decode_loose(sig_b64)
-        if len(sig_raw) != 64:
-            raise ConfigError(f"неожиданная длина SignatureValue: {len(sig_raw)}")
-        sig_le = sig_raw[::-1]
-        sig_path.write_bytes(sig_le)
-
-        r = run_cmd(
-            [
-                csptest,
-                "-keyset",
-                "-verify",
-                "GOST12_256",
-                "-in",
-                str(si_path),
-                "-signature",
-                str(sig_path),
-                "-cert",
-                str(cert_path),
-            ]
-        )
-        if r.returncode != 0:
-            out = (r.stdout or b"").decode("utf-8", errors="replace")
-            err = (r.stderr or b"").decode("utf-8", errors="replace")
-            msg = (out + "\n" + err).strip()
-            msg = "\n".join(msg.splitlines()[:20])
-            raise ConfigError(f"проверка подписи XMLDSig не пройдена: {msg}")
-
-    LOG.info("XMLDSig-подпись перечня подтверждена")
-
-
 def openssl(
     *args: str,
     openssl_bin: str = DEFAULT_OPENSSL,
@@ -1303,9 +1108,9 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
     root = parse_tsl(xml_bytes)
     if args.verify_signature:
         try:
-            verify_xmldsig(xml_bytes, cprocsp_bin=args.cprocsp_bin)
-        except ConfigError:
-            raise
+            xmldsig.verify_signature(xml_bytes, cprocsp_bin=args.cprocsp_bin)
+        except xmldsig.XmlDsigError as e:
+            raise ConfigError(str(e)) from e
         except (OSError, subprocess.SubprocessError) as e:
             raise ConfigError(f"ошибка проверки подписи: {e}") from e
 

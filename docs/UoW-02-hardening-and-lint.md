@@ -102,7 +102,7 @@
 
 # Шаги для тестирования
 
-1. Запустить `ruff check .`, `flake8 .`, `pylint get_tsl.py c14n.py`, `semgrep scan --config auto`.
+1. Запустить `ruff check .`, `flake8 .`, `pylint get_tsl.py xmldsig.py`, `semgrep scan --config auto`.
 2. Выполнить пробный запуск на реальном перечне с включённой проверкой подписи.
 3. Проверить обработку повреждённого XML, XML с несколькими `Signature`/`Reference`, неверным `DigestValue`/`SignatureValue`.
 4. Проверить ограничение размера ответа и таймаут внешней команды.

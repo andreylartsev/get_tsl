@@ -38,6 +38,8 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # E402: импорт c14n выполняется после добавления SCRIPT_DIR в sys.path.
 "get_tsl.py" = ["E402"]
+# Тесты: E402 из-за настройки sys.path; S318 — разбор доверенных литералов.
+"tests/*" = ["E402", "S318"]
 
 [tool.pylint.main]
 py-version = "3.10"
