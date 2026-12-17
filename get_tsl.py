@@ -939,7 +939,7 @@ def parse_crl_bytes(data: bytes, *, openssl_bin: str) -> tuple[bytes, dict[str, 
                     "-in",
                     str(p),
                     "-noout",
-                    "-issuer_hash",
+                    "-hash",
                 ]
             )
             if r_issuer.returncode == 0:
