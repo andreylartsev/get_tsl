@@ -20,7 +20,8 @@ import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -967,39 +968,44 @@ def collect_existing_cert_cdps(
     return groups
 
 
-def main(argv: list[str]) -> int:
+def _load_args(argv: list[str]) -> argparse.Namespace:
     setup_logging()
     script_dir = Path(__file__).resolve().parent
     env = load_dotenv(script_dir / ".env")
-    try:
-        args = parse_args(argv, env)
-    except ConfigError as e:
-        LOG.error("%s", e)
-        return EXIT_ERROR
+    return parse_args(argv, env)
 
-    out_dir = Path(args.out_dir)
-    cache_dir = Path(args.cache_dir)
+
+def _validate_args(args: argparse.Namespace) -> bool:
     if args.timeout <= 0:
         LOG.error("недопустимое значение таймаута")
-        return EXIT_ERROR
+        return False
     if args.crl_keep < 1:
         LOG.error("недопустимое значение --crl-keep: должно быть не меньше 1")
-        return EXIT_ERROR
+        return False
+    return True
 
+
+def _acquire_lock(
+    args: argparse.Namespace, out_dir: Path, cache_dir: Path
+) -> FileLock | None:
     try:
         ensure_dirs(out_dir, cache_dir, args.dry_run)
     except OSError as e:
         LOG.error("не удалось подготовить каталоги: %s", e)
-        return EXIT_ERROR
-
+        return None
     lock = FileLock(cache_dir / "lock")
     if not args.dry_run:
         try:
             lock.acquire()
         except ConfigError as e:
             LOG.error("%s", e)
-            return EXIT_ERROR
+            return None
+    return lock
 
+
+def _run_with_signals(
+    args: argparse.Namespace, out_dir: Path, cache_dir: Path, lock: FileLock
+) -> int:
     def _on_signal(_signum, _frame):
         raise SystemExit(EXIT_ERROR)
 
@@ -1023,6 +1029,341 @@ def main(argv: list[str]) -> int:
         signal.signal(signal.SIGTERM, old_term)
         if not args.dry_run:
             lock.release()
+
+
+def main(argv: list[str]) -> int:
+    try:
+        args = _load_args(argv)
+    except ConfigError as e:
+        LOG.error("%s", e)
+        return EXIT_ERROR
+    if not _validate_args(args):
+        return EXIT_ERROR
+    out_dir = Path(args.out_dir)
+    cache_dir = Path(args.cache_dir)
+    lock = _acquire_lock(args, out_dir, cache_dir)
+    if lock is None:
+        return EXIT_ERROR
+    return _run_with_signals(args, out_dir, cache_dir, lock)
+
+
+@dataclass
+class CertStats:
+    new: int = 0
+    skipped: int = 0
+    errors: int = 0
+
+
+@dataclass
+class CrlStats:
+    new: int = 0
+    cached: int = 0
+    skipped_dead: int = 0
+    errors: int = 0
+    pruned: int = 0
+
+
+def publish_certificates(
+    certs: list[tuple[str, str]], *, args: argparse.Namespace, out_dir: Path
+) -> tuple[CertStats, list[list[str]]]:
+    stats = CertStats()
+    cdp_groups: list[list[str]] = []
+    for thumb, data_b64 in certs:
+        try:
+            der = b64decode_loose(data_b64)
+        except ConfigError as e:
+            LOG.warning(
+                "не удалось декодировать сертификат %s: %s",
+                thumb or "<без отпечатка>",
+                e,
+            )
+            stats.errors += 1
+            continue
+        try:
+            meta = parse_cert_der(der, openssl_bin=args.openssl)
+        except (ConfigError, OSError, subprocess.SubprocessError) as e:
+            LOG.warning("пропуск сертификата %s: %s", thumb or "<без отпечатка>", e)
+            stats.errors += 1
+            continue
+        if (
+            thumb
+            and meta.get("fingerprint")
+            and thumb.lower() != meta["fingerprint"].lower()
+        ):
+            LOG.warning(
+                "отпечаток сертификата не совпал: перечень=%s вычислено=%s",
+                thumb,
+                meta["fingerprint"],
+            )
+        try:
+            is_new, _name, cdp_urls = publish_cert(
+                der, meta, out_dir, dry_run=args.dry_run
+            )
+            if args.cert_cdp:
+                group = _normalize_group(cdp_urls)
+                if group:
+                    cdp_groups.append(group)
+            if is_new:
+                stats.new += 1
+            else:
+                stats.skipped += 1
+        except (ConfigError, OSError) as e:
+            LOG.warning(
+                "не удалось опубликовать сертификат %s: %s",
+                meta.get("fingerprint", ""),
+                e,
+            )
+            stats.errors += 1
+    return stats, cdp_groups
+
+
+class CrlProcessor:
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        out_dir: Path,
+        cache: Cache,
+        dead: dict[str, str],
+        dead_path: Path,
+        *,
+        fetch: Callable[..., tuple[int, bytes, dict[str, str]]] = http_fetch,
+        parse: Callable[..., tuple[bytes, dict[str, str]]] = parse_crl_bytes,
+        publish: Callable[..., tuple[bool, str, int]] = publish_crl,
+    ) -> None:
+        self._args = args
+        self._out_dir = out_dir
+        self._cache = cache
+        self._dead = dead
+        self._dead_path = dead_path
+        self._fetch = fetch
+        self._parse = parse
+        self._publish = publish
+        self._processed: dict[str, bool] = {}
+        self.stats = CrlStats()
+
+    def process(self, groups: list[list[str]]) -> CrlStats:
+        for group in groups:
+            self._process_group(group)
+        return self.stats
+
+    def _process_group(self, group: list[str]) -> None:
+        success_index = -1
+        success_url = ""
+        for index, url in enumerate(group):
+            outcome = self._process_url(url)
+            if outcome is None:
+                continue
+            if outcome == "new":
+                self.stats.new += 1
+            else:
+                self.stats.cached += 1
+            success_index = index
+            success_url = url
+            break
+        if success_index == -1:
+            self.stats.errors += 1
+        elif success_index < len(group) - 1:
+            LOG.info(
+                "альтернативные адреса группы пропущены: успех по %s (адресов в группе: %s)",
+                success_url,
+                len(group),
+            )
+
+    def _process_url(self, url: str) -> str | None:
+        known = self._processed.get(url)
+        if known is True:
+            LOG.info("CRL уже получен по альтернативному адресу: %s", url)
+            return "cached"
+        if known is False:
+            return None
+
+        if not self._args.ignore_dead_crl_list and url in self._dead:
+            LOG.info(
+                "CRL пропущен (в перечне недоступных, код %s): %s",
+                self._dead.get(url, "?"),
+                url,
+            )
+            self.stats.skipped_dead += 1
+            self._processed[url] = False
+            return None
+
+        row = self._cache.get(url)
+        local_name = self._safe_local_name(url, row)
+        conditional = self._is_conditional(local_name)
+        try:
+            code, body, headers = self._fetch(
+                url,
+                timeout=self._args.timeout,
+                insecure=self._args.insecure,
+                cache_row=row,
+                conditional=conditional,
+            )
+        except (OSError, http.client.HTTPException, ConfigError) as e:
+            LOG.warning("ошибка загрузки CRL %s: %s", url, e)
+            self._processed[url] = False
+            return None
+
+        if code == 304 and conditional:
+            return self._handle_not_modified(url, row, local_name)
+        if code != 200:
+            self._handle_error_status(code, url)
+            self._processed[url] = False
+            return None
+        return self._handle_download(url, body, headers)
+
+    def _safe_local_name(self, url: str, row: dict[str, str]) -> str:
+        local_name = row.get("local_file", "")
+        bad_name = (
+            "/" in local_name or "\\" in local_name or local_name in {".", ".."}
+        )
+        if local_name and bad_name:
+            LOG.warning(
+                "недопустимое имя файла в кэше для %s: %s", url, local_name
+            )
+            return ""
+        return local_name
+
+    def _is_conditional(self, local_name: str) -> bool:
+        if not local_name or self._args.dry_run:
+            return False
+        path = self._out_dir / local_name
+        return path.exists() and path.is_file() and not path.is_symlink()
+
+    def _handle_not_modified(
+        self, url: str, row: dict[str, str], local_name: str
+    ) -> str:
+        LOG.info("CRL не изменился (304): %s", url)
+        self._cache.set(
+            url,
+            etag=row.get("etag", ""),
+            last_modified=row.get("last_modified", ""),
+            sha256=row.get("sha256", ""),
+            local_file=local_name,
+        )
+        if not self._args.dry_run:
+            self._cache.save()
+        self._processed[url] = True
+        return "cached"
+
+    def _handle_error_status(self, code: int, url: str) -> None:
+        LOG.warning("не удалось загрузить CRL (HTTP %s): %s", code, url)
+        mark, head_code = False, 0
+        if not self._args.ignore_dead_crl_list and not self._args.dry_run:
+            mark, head_code = should_mark_dead(
+                code, url, timeout=self._args.timeout, insecure=self._args.insecure
+            )
+        if mark:
+            append_dead(self._dead_path, url, str(code))
+            self._dead[url] = str(code)
+            LOG.warning(
+                "адрес CRL внесён в перечень недоступных (HTTP %s, подтверждение HEAD %s): %s",
+                code,
+                head_code,
+                url,
+            )
+        elif is_permanent_http_error(code):
+            LOG.warning(
+                "постоянная ошибка HTTP %s не подтверждена повторной проверкой (HEAD %s), адрес не внесён: %s",
+                code,
+                head_code,
+                url,
+            )
+
+    def _handle_download(
+        self, url: str, body: bytes, headers: dict[str, str]
+    ) -> str | None:
+        try:
+            der, meta = self._parse(body, openssl_bin=self._args.openssl)
+        except (ConfigError, OSError, subprocess.SubprocessError) as e:
+            LOG.warning("пропуск CRL (ошибка формата) %s: %s", url, e)
+            self._processed[url] = False
+            return None
+        try:
+            is_new, name, removed = self._publish(
+                der,
+                meta,
+                self._out_dir,
+                dry_run=self._args.dry_run,
+                keep=self._args.crl_keep,
+            )
+        except (ConfigError, OSError) as e:
+            LOG.warning("не удалось опубликовать CRL %s: %s", url, e)
+            self._processed[url] = False
+            return None
+        self.stats.pruned += removed
+        if not self._args.dry_run:
+            self._cache.set(
+                url,
+                etag=headers.get("etag", ""),
+                last_modified=headers.get("last-modified", ""),
+                sha256=hashlib.sha256(der).hexdigest(),
+                local_file=name,
+            )
+            self._cache.save()
+        if self._args.dry_run:
+            LOG.info("CRL (пробный запуск): %s <- %s", name, url)
+            outcome = "new"
+        elif is_new:
+            LOG.info("CRL опубликован: %s <- %s", name, url)
+            outcome = "new"
+        else:
+            LOG.info("CRL без изменений: %s", name)
+            outcome = "cached"
+        self._processed[url] = True
+        return outcome
+
+
+def fetch_tsl(args: argparse.Namespace, cache: Cache, tsl_cache_path: Path) -> bytes:
+    cache_row = cache.get(args.url)
+    conditional = tsl_cache_path.exists()
+    try:
+        code, body, headers = http_fetch(
+            args.url,
+            timeout=args.timeout,
+            insecure=args.insecure,
+            cache_row=cache_row,
+            conditional=conditional,
+            max_bytes=MAX_TSL_BYTES,
+        )
+    except (OSError, http.client.HTTPException) as e:
+        if tsl_cache_path.exists():
+            LOG.warning("не удалось загрузить перечень (%s), используется кэш", e)
+            return tsl_cache_path.read_bytes()
+        raise ConfigError(f"не удалось загрузить перечень: {e}") from e
+
+    if code == 304 and tsl_cache_path.exists():
+        LOG.info("перечень не изменился (HTTP 304), используется кэш")
+        xml_bytes = tsl_cache_path.read_bytes()
+        cache.set(
+            args.url,
+            etag=cache_row.get("etag", ""),
+            last_modified=cache_row.get("last_modified", ""),
+            sha256=cache_row.get("sha256", sha256_file(tsl_cache_path)),
+            local_file=tsl_cache_path.name,
+        )
+        if not args.dry_run:
+            cache.save()
+        return xml_bytes
+
+    if code != 200:
+        if tsl_cache_path.exists():
+            LOG.warning("перечень вернул HTTP %s, используется кэш", code)
+            return tsl_cache_path.read_bytes()
+        raise ConfigError(f"не удалось загрузить перечень: HTTP {code}")
+
+    if not args.dry_run:
+        atomic_write_bytes(tsl_cache_path, body)
+    cache.set(
+        args.url,
+        etag=headers.get("etag", cache_row.get("etag", "")),
+        last_modified=headers.get("last-modified", cache_row.get("last_modified", "")),
+        sha256=hashlib.sha256(body).hexdigest(),
+        local_file=tsl_cache_path.name,
+    )
+    if not args.dry_run:
+        cache.save()
+    LOG.info("перечень загружен (%s байт)", len(body))
+    return body
 
 
 def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
@@ -1049,61 +1390,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
 
     LOG.info("загрузка перечня: %s", args.url)
     tsl_cache_path = cache_dir / "tsl-cache.xml"
-    cache_row = cache.get(args.url)
-    conditional = tsl_cache_path.exists()
-    try:
-        code, body, headers = http_fetch(
-            args.url,
-            timeout=args.timeout,
-            insecure=args.insecure,
-            cache_row=cache_row,
-            conditional=conditional,
-            max_bytes=MAX_TSL_BYTES,
-        )
-    except (OSError, http.client.HTTPException) as e:
-        if tsl_cache_path.exists():
-            LOG.warning("не удалось загрузить перечень (%s), используется кэш", e)
-            body = tsl_cache_path.read_bytes()
-            code = 200
-            headers = {}
-        else:
-            raise ConfigError(f"не удалось загрузить перечень: {e}") from e
-
-    if code == 304 and tsl_cache_path.exists():
-        LOG.info("перечень не изменился (HTTP 304), используется кэш")
-        xml_bytes = tsl_cache_path.read_bytes()
-        cache.set(
-            args.url,
-            etag=cache_row.get("etag", ""),
-            last_modified=cache_row.get("last_modified", ""),
-            sha256=cache_row.get("sha256", sha256_file(tsl_cache_path)),
-            local_file=tsl_cache_path.name,
-        )
-        if not args.dry_run:
-            cache.save()
-    elif code == 200:
-        xml_bytes = body
-        new_sha = hashlib.sha256(xml_bytes).hexdigest()
-        if not args.dry_run:
-            atomic_write_bytes(tsl_cache_path, xml_bytes)
-        cache.set(
-            args.url,
-            etag=headers.get("etag", cache_row.get("etag", "")),
-            last_modified=headers.get(
-                "last-modified", cache_row.get("last_modified", "")
-            ),
-            sha256=new_sha,
-            local_file=tsl_cache_path.name,
-        )
-        if not args.dry_run:
-            cache.save()
-        LOG.info("перечень загружен (%s байт)", len(xml_bytes))
-    else:
-        if tsl_cache_path.exists():
-            LOG.warning("перечень вернул HTTP %s, используется кэш", code)
-            xml_bytes = tsl_cache_path.read_bytes()
-        else:
-            raise ConfigError(f"не удалось загрузить перечень: HTTP {code}")
+    xml_bytes = fetch_tsl(args, cache, tsl_cache_path)
 
     root = parse_tsl(xml_bytes)
     if args.verify_signature:
@@ -1125,56 +1412,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
         sum(len(g) for g in crl_groups),
     )
 
-    cert_new = 0
-    cert_skipped = 0
-    cert_errors = 0
-    cdp_groups: list[list[str]] = []
-    for thumb, data_b64 in certs:
-        try:
-            der = b64decode_loose(data_b64)
-        except ConfigError as e:
-            LOG.warning(
-                "не удалось декодировать сертификат %s: %s",
-                thumb or "<без отпечатка>",
-                e,
-            )
-            cert_errors += 1
-            continue
-        try:
-            meta = parse_cert_der(der, openssl_bin=args.openssl)
-        except (ConfigError, OSError, subprocess.SubprocessError) as e:
-            LOG.warning("пропуск сертификата %s: %s", thumb or "<без отпечатка>", e)
-            cert_errors += 1
-            continue
-        if (
-            thumb
-            and meta.get("fingerprint")
-            and thumb.lower() != meta["fingerprint"].lower()
-        ):
-            LOG.warning(
-                "отпечаток сертификата не совпал: перечень=%s вычислено=%s",
-                thumb,
-                meta["fingerprint"],
-            )
-        try:
-            is_new, name, cdp_urls = publish_cert(
-                der, meta, out_dir, dry_run=args.dry_run
-            )
-            if args.cert_cdp:
-                group = _normalize_group(cdp_urls)
-                if group:
-                    cdp_groups.append(group)
-            if is_new:
-                cert_new += 1
-            else:
-                cert_skipped += 1
-        except (ConfigError, OSError) as e:
-            LOG.warning(
-                "не удалось опубликовать сертификат %s: %s",
-                meta.get("fingerprint", ""),
-                e,
-            )
-            cert_errors += 1
+    cert_stats, cdp_groups = publish_certificates(certs, args=args, out_dir=out_dir)
 
     if args.cert_cdp and not args.dry_run:
         cdp_groups.extend(
@@ -1189,184 +1427,23 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
         sum(len(g) for g in crl_groups),
     )
 
-    crl_new = 0
-    crl_cached = 0
-    crl_skipped_dead = 0
-    crl_errors = 0
-    crl_pruned = 0
-    processed: dict[str, str] = {}
-
-    for group in crl_groups:
-        group_ok = False
-        success_url = ""
-        success_index = -1
-        for index, url in enumerate(group):
-            prev = processed.get(url)
-            if prev == "ok":
-                LOG.info("CRL уже получен по альтернативному адресу: %s", url)
-                crl_cached += 1
-                group_ok = True
-                success_url = url
-                success_index = index
-                break
-            if prev == "fail":
-                continue
-            if not args.ignore_dead_crl_list and url in dead:
-                LOG.info(
-                    "CRL пропущен (в перечне недоступных, код %s): %s",
-                    dead.get(url, "?"),
-                    url,
-                )
-                crl_skipped_dead += 1
-                processed[url] = "fail"
-                continue
-
-            row = cache.get(url)
-            local_name_cached = row.get("local_file", "")
-            bad_name = (
-                "/" in local_name_cached
-                or "\\" in local_name_cached
-                or local_name_cached in {".", ".."}
-            )
-            if local_name_cached and bad_name:
-                LOG.warning(
-                    "недопустимое имя файла в кэше для %s: %s",
-                    url,
-                    local_name_cached,
-                )
-                local_name_cached = ""
-            conditional = False
-            if (
-                local_name_cached
-                and not args.dry_run
-                and (out_dir / local_name_cached).exists()
-                and (out_dir / local_name_cached).is_file()
-                and not (out_dir / local_name_cached).is_symlink()
-            ):
-                conditional = True
-            try:
-                code, body, headers = http_fetch(
-                    url,
-                    timeout=args.timeout,
-                    insecure=args.insecure,
-                    cache_row=row,
-                    conditional=conditional,
-                )
-            except (OSError, http.client.HTTPException, ConfigError) as e:
-                LOG.warning("ошибка загрузки CRL %s: %s", url, e)
-                processed[url] = "fail"
-                continue
-
-            if code == 304 and conditional:
-                LOG.info("CRL не изменился (304): %s", url)
-                cache.set(
-                    url,
-                    etag=row.get("etag", ""),
-                    last_modified=row.get("last_modified", ""),
-                    sha256=row.get("sha256", ""),
-                    local_file=local_name_cached,
-                )
-                if not args.dry_run:
-                    cache.save()
-                crl_cached += 1
-                processed[url] = "ok"
-                group_ok = True
-                success_url = url
-                success_index = index
-                break
-
-            if code != 200:
-                LOG.warning("не удалось загрузить CRL (HTTP %s): %s", code, url)
-                mark, head_code = (False, 0)
-                if not args.ignore_dead_crl_list and not args.dry_run:
-                    mark, head_code = should_mark_dead(
-                        code, url, timeout=args.timeout, insecure=args.insecure
-                    )
-                if mark:
-                    append_dead(dead_path, url, str(code))
-                    dead[url] = str(code)
-                    LOG.warning(
-                        "адрес CRL внесён в перечень недоступных (HTTP %s, подтверждение HEAD %s): %s",
-                        code,
-                        head_code,
-                        url,
-                    )
-                elif is_permanent_http_error(code):
-                    LOG.warning(
-                        "постоянная ошибка HTTP %s не подтверждена повторной проверкой (HEAD %s), адрес не внесён: %s",
-                        code,
-                        head_code,
-                        url,
-                    )
-                processed[url] = "fail"
-                continue
-
-            try:
-                der, meta = parse_crl_bytes(body, openssl_bin=args.openssl)
-            except (ConfigError, OSError, subprocess.SubprocessError) as e:
-                LOG.warning("пропуск CRL (ошибка формата) %s: %s", url, e)
-                processed[url] = "fail"
-                continue
-
-            try:
-                is_new, name, removed = publish_crl(
-                    der, meta, out_dir, dry_run=args.dry_run, keep=args.crl_keep
-                )
-                crl_pruned += removed
-                if not args.dry_run:
-                    cache.set(
-                        url,
-                        etag=headers.get("etag", ""),
-                        last_modified=headers.get("last-modified", ""),
-                        sha256=hashlib.sha256(der).hexdigest(),
-                        local_file=name,
-                    )
-                    cache.save()
-                if args.dry_run:
-                    LOG.info("CRL (пробный запуск): %s <- %s", name, url)
-                    crl_new += 1
-                elif is_new:
-                    LOG.info("CRL опубликован: %s <- %s", name, url)
-                    crl_new += 1
-                else:
-                    LOG.info("CRL без изменений: %s", name)
-                    crl_cached += 1
-                processed[url] = "ok"
-                group_ok = True
-                success_url = url
-                success_index = index
-                break
-            except (ConfigError, OSError) as e:
-                LOG.warning("не удалось опубликовать CRL %s: %s", url, e)
-                processed[url] = "fail"
-                continue
-
-        if not group_ok:
-            crl_errors += 1
-        elif success_index >= 0 and success_index < len(group) - 1:
-            LOG.info(
-                "альтернативные адреса группы пропущены: успех по %s (адресов в группе: %s)",
-                success_url,
-                len(group),
-            )
+    crl_stats = CrlProcessor(args, out_dir, cache, dead, dead_path).process(crl_groups)
 
     LOG.info(
         "итог: сертификаты (новых: %s, без изменений: %s, ошибок: %s), "
         "CRL (новых: %s, без изменений: %s, недоступны: %s, "
         "удалено старых версий: %s, ошибок: %s)",
-        cert_new,
-        cert_skipped,
-        cert_errors,
-        crl_new,
-        crl_cached,
-        crl_skipped_dead,
-        crl_pruned,
-        crl_errors,
+        cert_stats.new,
+        cert_stats.skipped,
+        cert_stats.errors,
+        crl_stats.new,
+        crl_stats.cached,
+        crl_stats.skipped_dead,
+        crl_stats.pruned,
+        crl_stats.errors,
     )
 
-    if crl_errors > 0 or cert_errors > 0:
-        if crl_errors > 0:
-            return EXIT_PARTIAL
+    if crl_stats.errors > 0 or cert_stats.errors > 0:
         return EXIT_PARTIAL
     return EXIT_OK
 
