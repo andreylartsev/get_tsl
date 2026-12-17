@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -39,6 +40,9 @@ DS_NS = "http://www.w3.org/2000/09/xmldsig#"
 USER_AGENT = "get-tsl/1.0"
 MAX_TSL_BYTES = 50 * 1024 * 1024
 MAX_CRL_BYTES = 20 * 1024 * 1024
+DEFAULT_CRL_KEEP = 2
+CRL_VERSION_RE = re.compile(r"_(\d{8}T\d{6}Z)\.crl$")
+ISSUER_PREFIX_RE = re.compile(r"^[0-9a-f]+$")
 
 EXIT_OK = 0
 EXIT_PARTIAL = 2
@@ -76,6 +80,16 @@ def load_dotenv(path: Path) -> dict[str, str]:
 
 def env_get(env: dict[str, str], key: str, default: str = "") -> str:
     return env.get(key, default)
+
+
+def env_int(env: dict[str, str], key: str, default: int) -> int:
+    raw = env_get(env, key, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as e:
+        raise ConfigError(f"некорректное значение {key}: {raw!r}") from e
 
 
 def as_bool(value: str | None, default: bool = False) -> bool:
@@ -159,6 +173,12 @@ def parse_args(argv: list[str], env: dict[str, str]) -> argparse.Namespace:
         "--cprocsp-bin", default=env_get(env, "CPROCSP_BIN", DEFAULT_CPROCSP_BIN)
     )
     p.add_argument("--openssl", default=env_get(env, "OPENSSL_BIN", DEFAULT_OPENSSL))
+    p.add_argument(
+        "--crl-keep",
+        type=int,
+        default=env_int(env, "CRL_KEEP", DEFAULT_CRL_KEEP),
+        help="число хранимых версий CRL на издателя (по умолчанию %(default)s)",
+    )
     return p.parse_args(argv)
 
 
@@ -989,9 +1009,6 @@ def normalize_crl_time(value: str) -> str:
             return dtv.replace(tzinfo=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         except ValueError:
             continue
-    m = None
-    import re
-
     m = re.match(r"([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+(\d{4})", cleaned)
     if m:
         try:
@@ -1022,9 +1039,55 @@ def publish_cert(
     return True, name, cdp_urls
 
 
+def _crl_version_sort_key(path: Path) -> tuple[str, float, str]:
+    match = CRL_VERSION_RE.search(path.name)
+    version = match.group(1) if match else ""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (version, mtime, path.name)
+
+
+def prune_crl_versions(
+    out_dir: Path, prefix: str, keep: int, *, protect: Path, dry_run: bool
+) -> int:
+    if dry_run or keep < 1 or not ISSUER_PREFIX_RE.match(prefix):
+        return 0
+    if not out_dir.is_dir():
+        return 0
+    candidates: list[Path] = []
+    for path in out_dir.glob(f"{prefix}_*.crl"):
+        if path.name == protect.name:
+            continue
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+        except OSError:
+            continue
+        candidates.append(path)
+    candidates.sort(key=_crl_version_sort_key, reverse=True)
+    removed = 0
+    for path in candidates[keep - 1 :]:
+        try:
+            path.unlink()
+            LOG.info("удалена устаревшая версия CRL: %s", path.name)
+            removed += 1
+        except OSError as e:
+            LOG.warning(
+                "не удалось удалить устаревшую версию CRL %s: %s", path.name, e
+            )
+    return removed
+
+
 def publish_crl(
-    der: bytes, meta: dict[str, str], out_dir: Path, *, dry_run: bool
-) -> tuple[bool, str]:
+    der: bytes,
+    meta: dict[str, str],
+    out_dir: Path,
+    *,
+    dry_run: bool,
+    keep: int = DEFAULT_CRL_KEEP,
+) -> tuple[bool, str, int]:
     aki = meta.get("aki") or ""
     issuer_hash = meta.get("issuer_hash") or ""
     this_update = meta.get("this_update")
@@ -1033,19 +1096,38 @@ def publish_crl(
     prefix = aki or issuer_hash
     if not prefix:
         raise ConfigError("не удалось определить идентификатор издателя CRL")
+    if not ISSUER_PREFIX_RE.match(prefix):
+        raise ConfigError(f"недопустимый идентификатор издателя CRL: {prefix!r}")
     name = f"{prefix}_{this_update}.crl"
     if dry_run:
-        return True, name
+        return True, name, 0
     target = out_dir / name
+    is_new = True
     if target.exists():
         try:
-            old = target.read_bytes()
-            if old == der:
-                return False, name
+            if target.read_bytes() == der:
+                is_new = False
         except OSError as e:
             LOG.debug("не удалось прочитать существующий CRL %s: %s", target, e)
-    atomic_write_bytes(target, der)
-    return True, name
+    else:
+        digest = hashlib.sha256(der).hexdigest()
+        for existing in out_dir.glob(f"{prefix}_*.crl"):
+            try:
+                if existing.is_symlink() or not existing.is_file():
+                    continue
+                if hashlib.sha256(existing.read_bytes()).hexdigest() == digest:
+                    is_new = False
+                    name = existing.name
+                    target = existing
+                    break
+            except OSError:
+                continue
+    if is_new:
+        atomic_write_bytes(target, der)
+    removed = prune_crl_versions(
+        out_dir, prefix, keep, protect=target, dry_run=dry_run
+    )
+    return is_new, name, removed
 
 
 def collect_existing_cert_cdps(
@@ -1084,12 +1166,19 @@ def main(argv: list[str]) -> int:
     setup_logging()
     script_dir = Path(__file__).resolve().parent
     env = load_dotenv(script_dir / ".env")
-    args = parse_args(argv, env)
+    try:
+        args = parse_args(argv, env)
+    except ConfigError as e:
+        LOG.error("%s", e)
+        return EXIT_ERROR
 
     out_dir = Path(args.out_dir)
     cache_dir = Path(args.cache_dir)
     if args.timeout <= 0:
         LOG.error("недопустимое значение таймаута")
+        return EXIT_ERROR
+    if args.crl_keep < 1:
+        LOG.error("недопустимое значение --crl-keep: должно быть не меньше 1")
         return EXIT_ERROR
 
     try:
@@ -1299,6 +1388,7 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
     crl_cached = 0
     crl_skipped_dead = 0
     crl_errors = 0
+    crl_pruned = 0
     processed: dict[str, str] = {}
 
     for group in crl_groups:
@@ -1414,7 +1504,10 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
                 continue
 
             try:
-                is_new, name = publish_crl(der, meta, out_dir, dry_run=args.dry_run)
+                is_new, name, removed = publish_crl(
+                    der, meta, out_dir, dry_run=args.dry_run, keep=args.crl_keep
+                )
+                crl_pruned += removed
                 if not args.dry_run:
                     cache.set(
                         url,
@@ -1454,13 +1547,15 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
 
     LOG.info(
         "итог: сертификаты (новых: %s, без изменений: %s, ошибок: %s), "
-        "CRL (новых: %s, без изменений: %s, недоступны: %s, ошибок: %s)",
+        "CRL (новых: %s, без изменений: %s, недоступны: %s, "
+        "удалено старых версий: %s, ошибок: %s)",
         cert_new,
         cert_skipped,
         cert_errors,
         crl_new,
         crl_cached,
         crl_skipped_dead,
+        crl_pruned,
         crl_errors,
     )
 
