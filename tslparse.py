@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import logging
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from errors import ConfigError
+
+LOG = logging.getLogger(__name__)
+
+SUPPORTED_SCHEMES = frozenset({"http", "https", "ftp"})
 
 
 def local_name(tag: str) -> str:
@@ -101,16 +108,28 @@ def _normalize_group(urls: Iterable[str]) -> list[str]:
         u = normalize_url(raw)
         if not u or u in seen:
             continue
-        if not u.lower().startswith(("http://", "https://", "ftp://")):
+        scheme = urlparse(u).scheme.lower()
+        if scheme not in SUPPORTED_SCHEMES:
+            LOG.warning(
+                "пропуск адреса CRL с неподдерживаемой схемой %s: %s",
+                scheme or "<без схемы>",
+                u,
+            )
             continue
         seen.add(u)
         group.append(u)
     return group
 
 
+@dataclass(frozen=True)
+class TslExtractionResult:
+    certs: list[tuple[str, str]]
+    crl_groups: list[list[str]]
+
+
 def extract_certs_and_crls(
     root: ET.Element, *, only_active: bool, ca_filter: list[str]
-) -> tuple[list[tuple[str, str]], list[list[str]]]:
+) -> TslExtractionResult:
     certs: list[tuple[str, str]] = []
     crl_groups: list[list[str]] = []
     seen_certs = set()
@@ -140,4 +159,4 @@ def extract_certs_and_crls(
                 continue
             seen_groups.add(key_group)
             crl_groups.append(group)
-    return certs, crl_groups
+    return TslExtractionResult(certs=certs, crl_groups=crl_groups)

@@ -140,9 +140,11 @@ def run(args: argparse.Namespace, out_dir: Path, cache_dir: Path) -> int:
         except (OSError, subprocess.SubprocessError) as e:
             raise ConfigError(f"ошибка проверки подписи: {e}") from e
 
-    certs, crl_groups = extract_certs_and_crls(
+    extracted = extract_certs_and_crls(
         root, only_active=args.only_active, ca_filter=ca_filter
     )
+    certs = extracted.certs
+    crl_groups = extracted.crl_groups
     total_uc = sum(1 for n in root.iter() if local_name(n.tag) == "УдостоверяющийЦентр")
     LOG.info(
         "удостоверяющих центров в перечне: %s; выбрано сертификатов: %s; адресов CRL: %s",

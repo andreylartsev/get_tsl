@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -97,16 +98,26 @@ class GroupTest(unittest.TestCase):
         )
         self.assertEqual(group, ["http://b", "http://a", "ftp://x"])
 
+    def test_unsupported_schemes_warned(self):
+        with patch.object(tslparse.LOG, "warning") as warning:
+            group = tslparse._normalize_group(
+                ["ldap://a", "file:///etc/passwd", "mailto:a@b", "http://ok"]
+            )
+        self.assertEqual(group, ["http://ok"])
+        self.assertEqual(warning.call_count, 3)
+        self.assertIn("ldap", warning.call_args_list[0].args[1])
+        self.assertIn("file", warning.call_args_list[1].args[1])
+
 
 class ExtractTest(unittest.TestCase):
     def test_extract_certs_and_crls(self):
         root = tslparse.parse_tsl(VALID_XML.encode("utf-8"))
-        certs, groups = tslparse.extract_certs_and_crls(
+        result = tslparse.extract_certs_and_crls(
             root, only_active=True, ca_filter=[]
         )
-        self.assertEqual(certs, [("abcd", "AAAA")])
+        self.assertEqual(result.certs, [("abcd", "AAAA")])
         self.assertEqual(
-            groups,
+            result.crl_groups,
             [
                 ["http://cdp2.example/a.crl", "http://cdp1.example/a.crl"],
                 ["ftp://bad.example/x.crl", "https://cdp.example/b.crl"],
