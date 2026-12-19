@@ -4,10 +4,10 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from certmgr import CertMgr
-from errors import ConfigError, ParseFileError, StoreImportError
-from storage import atomic_write_bytes, sha256_file
-from x509objects import KIND_CERT, expected_kind, parse_file
+from common.errors import ConfigError, ParseFileError, StoreImportError
+from common.storage import atomic_write_bytes, sha256_file
+from update_ca_from_tsl.certmgr import CertMgr
+from update_ca_from_tsl.x509objects import KIND_CERT, expected_kind, parse_file
 
 LOG = logging.getLogger(__name__)
 

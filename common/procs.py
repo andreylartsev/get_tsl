@@ -5,8 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from config import DEFAULT_OPENSSL
-from errors import ConfigError
+from common.config import DEFAULT_OPENSSL
+from common.errors import ConfigError
 
 
 def run_cmd(

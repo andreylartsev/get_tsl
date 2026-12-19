@@ -5,12 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import importer
-from errors import ParseFileError, StoreImportError
-from importer import ImportIndex, import_directory
-from x509objects import ParsedObject
+from common.errors import ParseFileError, StoreImportError
+from update_ca_from_tsl import importer
+from update_ca_from_tsl.importer import ImportIndex, import_directory
+from update_ca_from_tsl.x509objects import ParsedObject
 
 
 class FakeCertMgr:
@@ -61,8 +61,8 @@ class ImportDirectoryTest(unittest.TestCase):
 
     def _run(self, certmgr, parse, *, dry_run=False, index=None):
         with (
-            patch("importer.sha256_file", return_value="filedigest"),
-            patch("importer.parse_file", side_effect=parse),
+            patch("update_ca_from_tsl.importer.sha256_file", return_value="filedigest"),
+            patch("update_ca_from_tsl.importer.parse_file", side_effect=parse),
         ):
             return import_directory(
                 self.root,

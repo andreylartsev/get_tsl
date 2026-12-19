@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="540" viewBox="0 0 1000 540" role="img" aria-labelledby="title desc">
+  <title id="title">Схема работы get-tsl</title>
+  <desc id="desc">Online-узел запускает get_tsl и публикует сертификаты и CRL в NFS-шару. Offline-узел читает шару, запускает update_ca_from_tsl и импортирует объекты в хранилище КриптоПро uCA через certmgr. Обе утилиты пишут журнал в stderr и syslog.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#4b5563"/>
+    </marker>
+    <marker id="arrow-dash" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#6b7280"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="540" fill="#ffffff"/>
+
+  <!-- Online node -->
+  <rect x="20" y="40" width="300" height="360" rx="14" fill="#f2f7ff" stroke="#7aa7d9" stroke-width="2"/>
+  <text x="170" y="72" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="bold" fill="#1e3a5f">Online-узел</text>
+  <text x="170" y="92" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#486581">доступ в интернет</text>
+
+  <rect x="50" y="110" width="240" height="62" rx="9" fill="#ffffff" stroke="#7aa7d9" stroke-width="1.5"/>
+  <text x="170" y="136" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2937">Перечень TSL Минцифры</text>
+  <text x="170" y="156" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#4b5563">XML, HTTPS</text>
+
+  <line x1="170" y1="172" x2="170" y2="214" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="50" y="220" width="240" height="92" rx="9" fill="#dcecff" stroke="#4b8bc9" stroke-width="1.5"/>
+  <text x="170" y="244" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="bold" fill="#12304d">get_tsl/get_tsl.py</text>
+  <text x="170" y="265" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">загрузка и кэширование</text>
+  <text x="170" y="282" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">проверка XMLDSig</text>
+  <text x="170" y="299" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">публикация *.cer и *.crl</text>
+
+  <line x1="290" y1="258" x2="405" y2="258" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="344" y="248" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#374151">запись</text>
+
+  <!-- NFS share -->
+  <rect x="380" y="65" width="230" height="300" rx="14" fill="#fff9e8" stroke="#d8b354" stroke-width="2"/>
+  <text x="495" y="95" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="bold" fill="#6b4f0f">NFS-шара</text>
+  <rect x="405" y="140" width="180" height="175" rx="12" fill="#ffffff" stroke="#d8b354" stroke-width="1.5"/>
+  <text x="495" y="170" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="15" font-weight="bold" fill="#5c450d">out/</text>
+  <text x="495" y="198" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" fill="#374151">*.cer — сертификаты</text>
+  <text x="495" y="220" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" fill="#374151">*.crl — списки отзыва</text>
+  <text x="495" y="252" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#5b6470">атомарная запись online</text>
+  <text x="495" y="270" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#5b6470">чтение offline</text>
+  <text x="495" y="294" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#5b6470">формат DER</text>
+
+  <line x1="610" y1="130" x2="710" y2="130" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="660" y="120" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#374151">чтение</text>
+
+  <!-- Offline node -->
+  <rect x="680" y="40" width="300" height="360" rx="14" fill="#f2fbf5" stroke="#6fb58a" stroke-width="2"/>
+  <text x="830" y="72" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="bold" fill="#1f5134">Offline-узел</text>
+  <text x="830" y="92" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#3f6b51">нет доступа в интернет</text>
+
+  <rect x="710" y="103" width="240" height="74" rx="9" fill="#def5e6" stroke="#4f9d70" stroke-width="1.5"/>
+  <text x="830" y="116" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="bold" fill="#143d27">update_ca_from_tsl.py</text>
+  <text x="830" y="136" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f4a31">обход каталога и дедупликация</text>
+  <text x="830" y="152" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f4a31">проверка наличия и импорт</text>
+  <text x="830" y="168" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f4a31">индекс import-index.tsv</text>
+
+  <line x1="830" y1="177" x2="830" y2="218" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="867" y="200" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#374151">certmgr</text>
+
+  <rect x="710" y="224" width="240" height="54" rx="9" fill="#ffffff" stroke="#6fb58a" stroke-width="1.5"/>
+  <text x="830" y="246" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="bold" fill="#1f2937">certmgr (КриптоПро CSP)</text>
+  <text x="830" y="265" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#4b5563">list -thumbprint / inst [-crl]</text>
+
+  <line x1="830" y1="278" x2="830" y2="311" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="710" y="316" width="240" height="56" rx="10" fill="#ffffff" stroke="#6fb58a" stroke-width="1.5"/>
+  <text x="830" y="339" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="bold" fill="#1f2937">Хранилище КриптоПро</text>
+  <text x="830" y="358" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#4b5563">пользовательское uCA</text>
+
+  <!-- Syslog / SIEM -->
+  <path d="M170 400 L170 458 L315 458" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-dash)"/>
+  <path d="M830 400 L830 458 L685 458" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-dash)"/>
+
+  <rect x="330" y="430" width="340" height="72" rx="12" fill="#f5f6f8" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="500" y="455" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="bold" fill="#374151">syslog / централизованный сбор</text>
+  <text x="500" y="475" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#4b5563">/dev/log или UDP host:port (LOG_DAEMON / LOG_LOCALx)</text>
+  <text x="500" y="491" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#4b5563">теги get_tsl и update_ca_from_tsl; stderr — всегда</text>
+</svg>

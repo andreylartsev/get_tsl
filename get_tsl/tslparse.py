@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from errors import ConfigError
+from common.errors import ConfigError
 
 LOG = logging.getLogger(__name__)
 

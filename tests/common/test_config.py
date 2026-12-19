@@ -6,10 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import config
-from errors import ConfigError
+from common import config
+from common.errors import ConfigError
 
 
 class EnvTest(unittest.TestCase):
@@ -47,30 +47,6 @@ class EnvTest(unittest.TestCase):
             self.assertFalse(config.as_bool(value))
         self.assertTrue(config.as_bool(None, True))
         self.assertFalse(config.as_bool("непонятно", False))
-
-
-class CliTest(unittest.TestCase):
-    def test_defaults(self):
-        args = config.parse_args([], {})
-        self.assertEqual(args.crl_keep, config.DEFAULT_CRL_KEEP)
-        self.assertEqual(args.url, config.DEFAULT_URL)
-        self.assertTrue(args.verify_signature)
-
-    def test_cli_overrides_env(self):
-        args = config.parse_args(["--crl-keep", "5"], {"CRL_KEEP": "3"})
-        self.assertEqual(args.crl_keep, 5)
-
-    def test_invalid_env_crl_keep(self):
-        with self.assertRaises(ConfigError):
-            config.parse_args([], {"CRL_KEEP": "bad"})
-
-    def test_no_verify_signature(self):
-        args = config.parse_args(["--no-verify-signature"], {})
-        self.assertFalse(args.verify_signature)
-
-    def test_insecure_from_env(self):
-        args = config.parse_args([], {"INSECURE_TLS": "1"})
-        self.assertTrue(args.insecure)
 
 
 class LoggingTest(unittest.TestCase):
@@ -130,7 +106,7 @@ class LoggingTest(unittest.TestCase):
         syslog_handler = logging.NullHandler()
         try:
             with patch(
-                "config._build_syslog_handler", return_value=syslog_handler
+                "common.config._build_syslog_handler", return_value=syslog_handler
             ) as build:
                 config.setup_logging(
                     "update_ca_from_tsl",
@@ -148,7 +124,7 @@ class LoggingTest(unittest.TestCase):
         old_handlers = list(root.handlers)
         old_level = root.level
         try:
-            with patch("config._build_syslog_handler", return_value=None):
+            with patch("common.config._build_syslog_handler", return_value=None):
                 config.setup_logging("get_tsl")
             self.assertEqual(len(root.handlers), 1)
         finally:

@@ -12,3 +12,8 @@ __pycache__/
 /cache/
 /.ruff_cache/
 
+
+# Рабочие каталоги утилит
+/get_tsl/out/
+/get_tsl/cache/
+/update_ca_from_tsl/cache/

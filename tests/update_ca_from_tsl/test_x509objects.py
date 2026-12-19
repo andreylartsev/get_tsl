@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import x509objects
-from errors import ParseFileError
+from common.errors import ParseFileError
+from update_ca_from_tsl import x509objects
 
 
 class ParseFileTest(unittest.TestCase):

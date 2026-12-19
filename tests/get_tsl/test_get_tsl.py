@@ -5,12 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import get_tsl
-import storage
-from config import EXIT_ERROR, EXIT_OK, EXIT_PARTIAL
-from errors import ConfigError
+from common.errors import ConfigError
+from get_tsl import cli, storage
+from get_tsl.config import EXIT_ERROR, EXIT_OK, EXIT_PARTIAL
 
 
 def make_args(**overrides):
@@ -21,19 +20,19 @@ def make_args(**overrides):
 
 class ValidateArgsTest(unittest.TestCase):
     def test_ok(self):
-        self.assertTrue(get_tsl._validate_args(make_args()))
+        self.assertTrue(cli._validate_args(make_args()))
 
     def test_bad_timeout(self):
-        self.assertFalse(get_tsl._validate_args(make_args(timeout=0)))
+        self.assertFalse(cli._validate_args(make_args(timeout=0)))
 
     def test_bad_keep(self):
-        self.assertFalse(get_tsl._validate_args(make_args(crl_keep=0)))
+        self.assertFalse(cli._validate_args(make_args(crl_keep=0)))
 
 
 class AcquireLockTest(unittest.TestCase):
     def test_dry_run_returns_lock(self):
         with tempfile.TemporaryDirectory() as td:
-            lock = get_tsl._acquire_lock(
+            lock = cli._acquire_lock(
                 make_args(dry_run=True), Path(td) / "out", Path(td) / "cache"
             )
         self.assertIsNotNone(lock)
@@ -42,7 +41,7 @@ class AcquireLockTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"
             cache = Path(td) / "cache"
-            lock = get_tsl._acquire_lock(make_args(dry_run=False), out, cache)
+            lock = cli._acquire_lock(make_args(dry_run=False), out, cache)
             self.assertIsNotNone(lock)
             self.assertTrue((cache / "lock").exists())
             lock.release()
@@ -53,14 +52,14 @@ class RunWithSignalsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             lock = storage.FileLock(Path(td) / "lock")
             args = make_args(dry_run=True)
-            patcher = patch("get_tsl.run")
+            patcher = patch("get_tsl.cli.run")
             mock_run = patcher.start()
             try:
                 if catch is not None:
                     mock_run.side_effect = catch
                 else:
                     mock_run.return_value = side_effect
-                return get_tsl._run_with_signals(args, Path(td), Path(td), lock)
+                return cli._run_with_signals(args, Path(td), Path(td), lock)
             finally:
                 patcher.stop()
 
@@ -81,7 +80,7 @@ class RunWithSignalsTest(unittest.TestCase):
 
 class MainTest(unittest.TestCase):
     def test_bad_keep(self):
-        self.assertEqual(get_tsl.main(["--crl-keep", "0", "--dry-run"]), EXIT_ERROR)
+        self.assertEqual(cli.main(["--crl-keep", "0", "--dry-run"]), EXIT_ERROR)
 
 
 if __name__ == "__main__":

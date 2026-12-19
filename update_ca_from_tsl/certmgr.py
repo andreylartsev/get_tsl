@@ -5,8 +5,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from errors import StoreImportError
-from procs import check_tool, run_cmd
+from common.errors import StoreImportError
+from common.procs import check_tool, run_cmd
 
 DEFAULT_CERTMGR = "/opt/cprocsp/bin/amd64/certmgr"
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.dom import Node, minidom
 from xml.parsers.expat import ExpatError
 
-from errors import ConfigError
+from common.errors import ConfigError
 
 _LXML_IMPORT_ERROR = ""
 try:

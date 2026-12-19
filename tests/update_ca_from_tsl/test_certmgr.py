@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from certmgr import CertMgr, CertMgrConfig
-from errors import ConfigError, StoreImportError
+from common.errors import ConfigError, StoreImportError
+from update_ca_from_tsl.certmgr import CertMgr, CertMgrConfig
 
 
 def completed(returncode=0, stdout=b"", stderr=b""):
@@ -68,7 +68,7 @@ class CertificateExistsTest(unittest.TestCase):
     def test_found(self):
         out = f"SHA1 отпечаток      : {self.thumbprint}\n".encode()
         with patch(
-            "certmgr.run_cmd", return_value=completed(0, stdout=out)
+            "update_ca_from_tsl.certmgr.run_cmd", return_value=completed(0, stdout=out)
         ) as run:
             self.assertTrue(self.mgr.certificate_exists(self.der))
         run.assert_called_once_with(
@@ -88,24 +88,24 @@ class CertificateExistsTest(unittest.TestCase):
             self.thumbprint.upper()[i : i + 2] for i in range(0, 40, 2)
         )
         out = f"SHA1 Thumbprint : {spaced}\n".encode()
-        with patch("certmgr.run_cmd", return_value=completed(0, stdout=out)):
+        with patch("update_ca_from_tsl.certmgr.run_cmd", return_value=completed(0, stdout=out)):
             self.assertTrue(self.mgr.certificate_exists(self.der))
 
     def test_empty_list(self):
         out = b"Empty certificate list\n"
-        with patch("certmgr.run_cmd", return_value=completed(0, stdout=out)):
+        with patch("update_ca_from_tsl.certmgr.run_cmd", return_value=completed(0, stdout=out)):
             self.assertFalse(self.mgr.certificate_exists(self.der))
 
     def test_nonzero_exit_is_not_found(self):
         out = self.thumbprint.encode()
         with patch(
-            "certmgr.run_cmd", return_value=completed(returncode=1, stdout=out)
+            "update_ca_from_tsl.certmgr.run_cmd", return_value=completed(returncode=1, stdout=out)
         ):
             self.assertFalse(self.mgr.certificate_exists(self.der))
 
     def test_launch_error(self):
         with (
-            patch("certmgr.run_cmd", side_effect=OSError("boom")),
+            patch("update_ca_from_tsl.certmgr.run_cmd", side_effect=OSError("boom")),
             self.assertRaises(StoreImportError),
         ):
             self.mgr.certificate_exists(self.der)
@@ -114,14 +114,14 @@ class CertificateExistsTest(unittest.TestCase):
 class InstallTest(unittest.TestCase):
     def test_success(self):
         mgr = CertMgr(CertMgrConfig(executable="certmgr"))
-        with patch("certmgr.run_cmd", return_value=completed()) as run:
+        with patch("update_ca_from_tsl.certmgr.run_cmd", return_value=completed()) as run:
             mgr.install(Path("a.cer"), "cert")
         run.assert_called_once()
 
     def test_failure(self):
         mgr = CertMgr(CertMgrConfig(executable="certmgr"))
         with (
-            patch("certmgr.run_cmd", return_value=completed(returncode=2, stderr=b"denied")),
+            patch("update_ca_from_tsl.certmgr.run_cmd", return_value=completed(returncode=2, stderr=b"denied")),
             self.assertRaises(StoreImportError) as ctx,
         ):
             mgr.install(Path("a.crl"), "crl")
@@ -132,7 +132,7 @@ class InstallTest(unittest.TestCase):
     def test_launch_error(self):
         mgr = CertMgr(CertMgrConfig(executable="certmgr"))
         with (
-            patch("certmgr.run_cmd", side_effect=OSError("boom")),
+            patch("update_ca_from_tsl.certmgr.run_cmd", side_effect=OSError("boom")),
             self.assertRaises(StoreImportError),
         ):
             mgr.install(Path("a.cer"), "cert")

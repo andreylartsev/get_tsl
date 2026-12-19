@@ -5,10 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from crl import CrlProcessor
-from errors import ConfigError
+from common.errors import ConfigError
+from get_tsl.crl import CrlProcessor
 
 
 class FakeCache:
@@ -198,7 +198,7 @@ class CrlProcessorTest(unittest.TestCase):
         proc = self.make_processor(
             make_args(ignore_dead_crl_list=False), fetch=fetch
         )
-        with patch("crl.should_mark_dead", return_value=(True, 404)):
+        with patch("get_tsl.crl.should_mark_dead", return_value=(True, 404)):
             stats = proc.process([["http://a", "http://b"]])
         self.assertEqual(calls, ["http://a", "http://b"])
         self.assertEqual((stats.new, stats.skipped_dead, stats.errors), (1, 1, 0))
@@ -211,7 +211,7 @@ class CrlProcessorTest(unittest.TestCase):
         proc = self.make_processor(
             make_args(ignore_dead_crl_list=False), fetch=fetch
         )
-        with patch("crl.should_mark_dead", return_value=(True, 404)):
+        with patch("get_tsl.crl.should_mark_dead", return_value=(True, 404)):
             stats = proc.process([["http://a"]])
         self.assertEqual((stats.new, stats.skipped_dead, stats.errors), (0, 1, 1))
 

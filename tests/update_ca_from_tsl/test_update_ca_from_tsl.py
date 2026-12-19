@@ -2,21 +2,21 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import update_ca_from_tsl
+from update_ca_from_tsl import cli
 
 
 class UpdateCaArgsTest(unittest.TestCase):
     def test_defaults(self):
-        args = update_ca_from_tsl.parse_args([], {})
+        args = cli.parse_args([], {})
         self.assertEqual(args.directory, "./out")
         self.assertEqual(args.cert_store, "uCA")
         self.assertEqual(args.crl_store, "uCA")
         self.assertFalse(args.dry_run)
 
     def test_cli_dir_and_stores(self):
-        args = update_ca_from_tsl.parse_args(
+        args = cli.parse_args(
             [
                 "--dir",
                 "/mnt/tsl/out",
@@ -34,7 +34,7 @@ class UpdateCaArgsTest(unittest.TestCase):
         self.assertTrue(args.dry_run)
 
     def test_env_defaults(self):
-        args = update_ca_from_tsl.parse_args(
+        args = cli.parse_args(
             [],
             {
                 "TSL_SHARE_DIR": "/mnt/share/out",
@@ -49,7 +49,7 @@ class UpdateCaArgsTest(unittest.TestCase):
         self.assertEqual(args.timeout, 30)
 
     def test_missing_directory_returns_config_error(self):
-        self.assertEqual(update_ca_from_tsl.main(["--dir", "/nonexistent/path/xyz"]), 1)
+        self.assertEqual(cli.main(["--dir", "/nonexistent/path/xyz"]), 1)
 
 
 if __name__ == "__main__":

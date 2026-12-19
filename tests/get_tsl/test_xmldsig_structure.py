@@ -3,10 +3,10 @@ import unittest
 from pathlib import Path
 from xml.dom import minidom
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import xmldsig
-from errors import ConfigError
+from common.errors import ConfigError
+from get_tsl import xmldsig
 
 SIGNATURE = """<ds:Signature>
   <ds:SignedInfo>

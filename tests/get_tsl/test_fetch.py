@@ -5,11 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import fetch
-import storage
-from errors import ConfigError
+from common.errors import ConfigError
+from get_tsl import fetch, storage
 
 
 def make_args(**overrides):
@@ -30,7 +29,7 @@ class FetchTslTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_download_200(self):
-        with patch("fetch.http_fetch", return_value=(200, b"<xml/>", {"etag": "e"})):
+        with patch("get_tsl.fetch.http_fetch", return_value=(200, b"<xml/>", {"etag": "e"})):
             body = fetch.fetch_tsl(make_args(), self.cache, self.tsl_path)
         self.assertEqual(body, b"<xml/>")
         self.assertEqual(self.tsl_path.read_bytes(), b"<xml/>")
@@ -39,33 +38,33 @@ class FetchTslTest(unittest.TestCase):
 
     def test_not_modified_uses_cache(self):
         self.tsl_path.write_bytes(b"CACHED")
-        with patch("fetch.http_fetch", return_value=(304, b"", {})):
+        with patch("get_tsl.fetch.http_fetch", return_value=(304, b"", {})):
             body = fetch.fetch_tsl(make_args(), self.cache, self.tsl_path)
         self.assertEqual(body, b"CACHED")
         self.assertTrue(self.cache_path.exists())
 
     def test_network_error_uses_cache(self):
         self.tsl_path.write_bytes(b"CACHED")
-        with patch("fetch.http_fetch", side_effect=OSError("down")):
+        with patch("get_tsl.fetch.http_fetch", side_effect=OSError("down")):
             body = fetch.fetch_tsl(make_args(), self.cache, self.tsl_path)
         self.assertEqual(body, b"CACHED")
 
     def test_network_error_without_cache(self):
-        with patch("fetch.http_fetch", side_effect=OSError("down")), self.assertRaises(ConfigError):
+        with patch("get_tsl.fetch.http_fetch", side_effect=OSError("down")), self.assertRaises(ConfigError):
             fetch.fetch_tsl(make_args(), self.cache, self.tsl_path)
 
     def test_http_error_uses_cache(self):
         self.tsl_path.write_bytes(b"CACHED")
-        with patch("fetch.http_fetch", return_value=(500, b"", {})):
+        with patch("get_tsl.fetch.http_fetch", return_value=(500, b"", {})):
             body = fetch.fetch_tsl(make_args(), self.cache, self.tsl_path)
         self.assertEqual(body, b"CACHED")
 
     def test_http_error_without_cache(self):
-        with patch("fetch.http_fetch", return_value=(500, b"", {})), self.assertRaises(ConfigError):
+        with patch("get_tsl.fetch.http_fetch", return_value=(500, b"", {})), self.assertRaises(ConfigError):
             fetch.fetch_tsl(make_args(), self.cache, self.tsl_path)
 
     def test_dry_run_does_not_write(self):
-        with patch("fetch.http_fetch", return_value=(200, b"<xml/>", {})):
+        with patch("get_tsl.fetch.http_fetch", return_value=(200, b"<xml/>", {})):
             body = fetch.fetch_tsl(
                 make_args(dry_run=True), self.cache, self.tsl_path
             )

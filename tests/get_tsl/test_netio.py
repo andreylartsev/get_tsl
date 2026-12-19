@@ -5,10 +5,10 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import netio
-from errors import ConfigError
+from common.errors import ConfigError
+from get_tsl import netio
 
 
 class FakeResponse:
@@ -79,7 +79,7 @@ class ReadLimitedTest(unittest.TestCase):
 class HttpTest(unittest.TestCase):
     def test_fetch_ok(self):
         resp = FakeResponse(b"<xml/>", 200, {"ETag": "e"})
-        with patch("netio._build_opener", return_value=FakeOpener(resp)):
+        with patch("get_tsl.netio._build_opener", return_value=FakeOpener(resp)):
             code, body, headers = netio.http_fetch(
                 "https://example.org/x", timeout=1, insecure=False
             )
@@ -90,7 +90,7 @@ class HttpTest(unittest.TestCase):
         err = urllib.error.HTTPError(
             "https://example.org/x", 404, "nf", {"X": "y"}, io.BytesIO(b"err")
         )
-        with patch("netio._build_opener", return_value=FakeOpener(error=err)):
+        with patch("get_tsl.netio._build_opener", return_value=FakeOpener(error=err)):
             code, body, headers = netio.http_fetch(
                 "https://example.org/x", timeout=1, insecure=False
             )
@@ -100,7 +100,7 @@ class HttpTest(unittest.TestCase):
 
     def test_head_ok(self):
         resp = FakeResponse(b"", 200)
-        with patch("netio._build_opener", return_value=FakeOpener(resp)):
+        with patch("get_tsl.netio._build_opener", return_value=FakeOpener(resp)):
             self.assertEqual(
                 netio.http_head("https://example.org/x", timeout=1, insecure=False),
                 200,
@@ -108,7 +108,7 @@ class HttpTest(unittest.TestCase):
 
     def test_head_error_returns_zero(self):
         with patch(
-            "netio._build_opener",
+            "get_tsl.netio._build_opener",
             return_value=FakeOpener(error=OSError("down")),
         ):
             self.assertEqual(

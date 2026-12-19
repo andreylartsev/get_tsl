@@ -6,9 +6,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from crl import parse_crl_bytes
-from errors import ConfigError, ParseFileError
-from procs import run_cmd
+from common.crlparse import parse_crl_bytes
+from common.errors import ConfigError, ParseFileError
+from common.procs import run_cmd
 
 CERT_SUFFIX = ".cer"
 CRL_SUFFIX = ".crl"

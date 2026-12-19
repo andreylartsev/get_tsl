@@ -9,10 +9,10 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from errors import ConfigError
-from procs import run_cmd
-from storage import atomic_write_bytes
-from tslparse import _normalize_group
+from common.errors import ConfigError
+from common.procs import run_cmd
+from common.storage import atomic_write_bytes
+from get_tsl.tslparse import _normalize_group
 
 LOG = logging.getLogger(__name__)
 

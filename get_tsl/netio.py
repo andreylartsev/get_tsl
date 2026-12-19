@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from errors import ConfigError
+from common.errors import ConfigError
 
 LOG = logging.getLogger(__name__)
 

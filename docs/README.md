@@ -4,7 +4,7 @@
 
 | Задача | Краткое название | Статус |
 | --- | --- | --- |
-| [UoW-01](UoW-01-get-tsl.md) | Реализация средства на Python (`get_tsl.py`, `xmldsig.py`) | Реализовано |
+| [UoW-01](UoW-01-get-tsl.md) | Реализация средства на Python (`get_tsl/get_tsl.py`, `get_tsl/xmldsig.py`) | Реализовано |
 | [UoW-02](UoW-02-hardening-and-lint.md) | Устранение замечаний линтеров и базовая защита | Реализовано |
 | [UoW-03](UoW-03-xmldsig-strict-validation.md) | Строгая проверка XMLDSig и корректность канонизации | Реализовано |
 | [UoW-04](UoW-04-crl-alternative-urls.md) | Альтернативные адреса CRL в одной группе | Реализовано |

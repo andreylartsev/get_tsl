@@ -7,10 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import certs
-from errors import ConfigError
+from common.errors import ConfigError
+from get_tsl import certs
 
 CERT_TEXT = """Certificate:
     Subject Key Identifier:
@@ -49,7 +49,7 @@ class TextExtractTest(unittest.TestCase):
 class ParseCertTest(unittest.TestCase):
     def test_parse_with_fingerprint(self):
         with patch(
-            "certs.run_cmd",
+            "get_tsl.certs.run_cmd",
             side_effect=[
                 completed(CERT_TEXT.encode("utf-8")),
                 completed(b"SHA1 Fingerprint=AA:BB:CC\n"),
@@ -62,7 +62,7 @@ class ParseCertTest(unittest.TestCase):
 
     def test_fingerprint_fallback(self):
         with patch(
-            "certs.run_cmd",
+            "get_tsl.certs.run_cmd",
             side_effect=[
                 completed(CERT_TEXT.encode("utf-8")),
                 completed(b"", returncode=1),
@@ -75,7 +75,7 @@ class ParseCertTest(unittest.TestCase):
         )
 
     def test_parse_error(self):
-        with patch("certs.run_cmd", return_value=completed(b"", returncode=1)), self.assertRaises(ConfigError):
+        with patch("get_tsl.certs.run_cmd", return_value=completed(b"", returncode=1)), self.assertRaises(ConfigError):
             certs.parse_cert_der(b"bad", openssl_bin="openssl")
 
 
@@ -111,8 +111,8 @@ class PublishCertificatesTest(unittest.TestCase):
         args = SimpleNamespace(openssl="openssl", dry_run=False, cert_cdp=True)
         with (
             tempfile.TemporaryDirectory() as td,
-            patch("certs.parse_cert_der", return_value={"fingerprint": "ff"}),
-            patch("certs.publish_cert", return_value=(True, "f.cer", ["http://a"])),
+            patch("get_tsl.certs.parse_cert_der", return_value={"fingerprint": "ff"}),
+            patch("get_tsl.certs.publish_cert", return_value=(True, "f.cer", ["http://a"])),
         ):
             stats, groups = certs.publish_certificates(
                 [("thumb", "QUJD")], args=args, out_dir=Path(td)
@@ -124,7 +124,7 @@ class PublishCertificatesTest(unittest.TestCase):
         args = SimpleNamespace(openssl="openssl", dry_run=False, cert_cdp=False)
         with (
             tempfile.TemporaryDirectory() as td,
-            patch("certs.b64decode_loose", side_effect=ConfigError("bad")),
+            patch("get_tsl.certs.b64decode_loose", side_effect=ConfigError("bad")),
         ):
             stats, groups = certs.publish_certificates(
                 [("thumb", "x")], args=args, out_dir=Path(td)
@@ -139,7 +139,7 @@ class CollectCdpsTest(unittest.TestCase):
             out = Path(td)
             (out / "a.cer").write_bytes(b"x")
             with patch(
-                "certs.run_cmd", return_value=completed(CERT_TEXT.encode("utf-8"))
+                "get_tsl.certs.run_cmd", return_value=completed(CERT_TEXT.encode("utf-8"))
             ):
                 groups = certs.collect_existing_cert_cdps(out, openssl_bin="openssl")
         self.assertEqual(
