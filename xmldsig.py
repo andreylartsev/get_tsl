@@ -12,10 +12,12 @@ from xml.parsers.expat import ExpatError
 
 from errors import ConfigError
 
+_LXML_IMPORT_ERROR = ""
 try:
     from lxml import etree as _lxml_etree  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - exercised when dependency missing
+except ImportError as e:  # pragma: no cover - exercised when dependency missing
     _lxml_etree = None
+    _LXML_IMPORT_ERROR = str(e)
 
 LOG = logging.getLogger("get_tsl.xmldsig")
 
@@ -38,9 +40,11 @@ def _reject_unsafe_xml(xml_bytes: bytes) -> None:
 
 def _ensure_lxml() -> None:
     if _lxml_etree is None:
+        reason = f" (причина импорта: {_LXML_IMPORT_ERROR})" if _LXML_IMPORT_ERROR else ""
         raise ConfigError(
             "для проверки подписи требуется пакет lxml (канонизация Exc-C14N); "
-            "установите python3-lxml или lxml через pip"
+            f"установите его для текущего интерпретатора: python3 -m pip install -r "
+            f"requirements.txt{reason}"
         )
 
 
