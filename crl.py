@@ -24,6 +24,18 @@ CRL_VERSION_RE = re.compile(r"_(\d{8}T\d{6}Z)\.crl$")
 ISSUER_PREFIX_RE = re.compile(r"^[0-9a-f]+$")
 
 
+def _openssl_crl_field(openssl_bin: str, path: Path, flag: str) -> str:
+    r = run_cmd(
+        [openssl_bin, "crl", "-inform", "DER", "-in", str(path), "-noout", flag]
+    )
+    if r.returncode != 0:
+        return ""
+    value = (r.stdout or b"").decode("utf-8", errors="replace").strip()
+    if "=" in value:
+        value = value.split("=", 1)[1].strip()
+    return value
+
+
 def parse_crl_bytes(data: bytes, *, openssl_bin: str) -> tuple[bytes, dict[str, str]]:
     with tempfile.TemporaryDirectory(prefix="crl_") as td:
         p = Path(td) / "crl.bin"
@@ -69,6 +81,8 @@ def parse_crl_bytes(data: bytes, *, openssl_bin: str) -> tuple[bytes, dict[str, 
             s = (r_last.stdout or b"").decode("utf-8", errors="replace").strip()
             last_raw = s.split("=", 1)[1].strip() if "=" in s else s
         this_update = normalize_crl_time(last_raw)
+        issuer = _openssl_crl_field(openssl_bin, p, "-issuer")
+        crl_number = _openssl_crl_field(openssl_bin, p, "-crlnumber")
         issuer_hash = ""
         if not aki:
             r_issuer = run_cmd(
@@ -90,7 +104,13 @@ def parse_crl_bytes(data: bytes, *, openssl_bin: str) -> tuple[bytes, dict[str, 
                     .strip()
                     .lower()
                 )
-        return der, {"aki": aki, "this_update": this_update, "issuer_hash": issuer_hash}
+        return der, {
+            "aki": aki,
+            "this_update": this_update,
+            "issuer": issuer,
+            "crl_number": crl_number,
+            "issuer_hash": issuer_hash,
+        }
 
 
 def extract_aki_from_text(text: str) -> str:
@@ -378,6 +398,7 @@ class CrlProcessor:  # pylint: disable=too-few-public-methods
         if mark:
             append_dead(self._dead_path, url, str(code))
             self._dead[url] = str(code)
+            self.stats.skipped_dead += 1
             LOG.warning(
                 "адрес CRL внесён в перечень недоступных (HTTP %s, подтверждение HEAD %s): %s",
                 code,

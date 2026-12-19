@@ -11,9 +11,12 @@ from pathlib import Path
 import xmldsig
 from certs import collect_existing_cert_cdps, publish_certificates
 from config import (
+    DEFAULT_SYSLOG_ADDRESS,
+    DEFAULT_SYSLOG_FACILITY,
     EXIT_ERROR,
     EXIT_OK,
     EXIT_PARTIAL,
+    env_get,
     load_dotenv,
     parse_args,
     setup_logging,
@@ -29,9 +32,13 @@ LOG = logging.getLogger(__name__)
 
 
 def _load_args(argv: list[str]) -> argparse.Namespace:
-    setup_logging()
     script_dir = Path(__file__).resolve().parent
     env = load_dotenv(script_dir / ".env")
+    setup_logging(
+        "get_tsl",
+        syslog_address=env_get(env, "SYSLOG_ADDRESS", DEFAULT_SYSLOG_ADDRESS),
+        syslog_facility=env_get(env, "SYSLOG_FACILITY", DEFAULT_SYSLOG_FACILITY),
+    )
     return parse_args(argv, env)
 
 

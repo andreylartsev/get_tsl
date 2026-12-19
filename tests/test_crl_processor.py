@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -184,6 +185,35 @@ class CrlProcessorTest(unittest.TestCase):
         proc = self.make_processor(make_args(), fetch=fetch)
         stats = proc.process([["http://a"]])
         self.assertEqual((stats.errors, stats.new), (1, 0))
+
+    def test_newly_dead_address_counted_as_skipped(self):
+        calls = []
+
+        def fetch(url, *, timeout, insecure, cache_row, conditional):
+            calls.append(url)
+            if url == "http://a":
+                return 404, b"", {}
+            return 200, b"CRL", {}
+
+        proc = self.make_processor(
+            make_args(ignore_dead_crl_list=False), fetch=fetch
+        )
+        with patch("crl.should_mark_dead", return_value=(True, 404)):
+            stats = proc.process([["http://a", "http://b"]])
+        self.assertEqual(calls, ["http://a", "http://b"])
+        self.assertEqual((stats.new, stats.skipped_dead, stats.errors), (1, 1, 0))
+        self.assertIn("http://a", self.dead_path.read_text(encoding="utf-8"))
+
+    def test_newly_dead_address_in_failed_group(self):
+        def fetch(url, *, timeout, insecure, cache_row, conditional):
+            return 404, b"", {}
+
+        proc = self.make_processor(
+            make_args(ignore_dead_crl_list=False), fetch=fetch
+        )
+        with patch("crl.should_mark_dead", return_value=(True, 404)):
+            stats = proc.process([["http://a"]])
+        self.assertEqual((stats.new, stats.skipped_dead, stats.errors), (0, 1, 1))
 
     def test_reused_address_counted_cached(self):
         calls = []

@@ -1,8 +1,10 @@
 import logging
+import socket
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -80,6 +82,75 @@ class LoggingTest(unittest.TestCase):
             config.setup_logging()
             self.assertEqual(root.level, logging.INFO)
             self.assertTrue(root.handlers)
+        finally:
+            root.handlers[:] = old_handlers
+            root.setLevel(old_level)
+
+    def test_parse_syslog_address(self):
+        self.assertEqual(config._parse_syslog_address(""), "/dev/log")
+        self.assertEqual(config._parse_syslog_address("/dev/log"), "/dev/log")
+        self.assertEqual(
+            config._parse_syslog_address("localhost:514"), ("localhost", 514)
+        )
+        for bad in ("bad", "host:bad", "host:0", "host:70000", ":514"):
+            with self.assertRaises(ConfigError):
+                config._parse_syslog_address(bad)
+
+    def test_parse_syslog_facility(self):
+        self.assertEqual(config._parse_syslog_facility("LOG_DAEMON"), 3)
+        self.assertEqual(config._parse_syslog_facility("local0"), 16)
+        with self.assertRaises(ConfigError):
+            config._parse_syslog_facility("LOG_NOPE")
+
+    def test_unix_socket_available(self):
+        self.assertFalse(config._unix_socket_available("/nonexistent/syslog.sock"))
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = Path(td) / "syslog.sock"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            handler = None
+            try:
+                server.bind(str(sock_path))
+                self.assertTrue(config._unix_socket_available(str(sock_path)))
+                handler = config._build_syslog_handler(
+                    str(sock_path), 3, "update_ca_from_tsl"
+                )
+                self.assertIsNotNone(handler)
+                self.assertEqual(handler.ident, "update_ca_from_tsl: ")
+            finally:
+                if handler is not None:
+                    if handler.socket is not None:
+                        handler.socket.close()
+                    handler.close()
+                server.close()
+
+    def test_setup_logging_adds_syslog_handler(self):
+        root = logging.getLogger()
+        old_handlers = list(root.handlers)
+        old_level = root.level
+        syslog_handler = logging.NullHandler()
+        try:
+            with patch(
+                "config._build_syslog_handler", return_value=syslog_handler
+            ) as build:
+                config.setup_logging(
+                    "update_ca_from_tsl",
+                    syslog_address="/dev/log",
+                    syslog_facility="LOG_LOCAL0",
+                )
+            build.assert_called_once_with("/dev/log", 16, "update_ca_from_tsl")
+            self.assertIn(syslog_handler, root.handlers)
+        finally:
+            root.handlers[:] = old_handlers
+            root.setLevel(old_level)
+
+    def test_setup_logging_without_syslog_keeps_stderr(self):
+        root = logging.getLogger()
+        old_handlers = list(root.handlers)
+        old_level = root.level
+        try:
+            with patch("config._build_syslog_handler", return_value=None):
+                config.setup_logging("get_tsl")
+            self.assertEqual(len(root.handlers), 1)
         finally:
             root.handlers[:] = old_handlers
             root.setLevel(old_level)
