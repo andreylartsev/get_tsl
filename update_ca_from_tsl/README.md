@@ -22,6 +22,22 @@
 - `certmgr` из состава КриптоПро CSP — путь в `CERTMGR_BIN` (по умолчанию `/opt/cprocsp/bin/amd64/certmgr`).
 - Права на запись в целевые хранилища КриптоПро и на локальный каталог индекса.
 
+## Пользователь и хранилище КриптоПро
+
+`uCA` — локальное пользовательское хранилище. Утилиту необходимо запускать от имени того же пользователя операционной системы, под которым работает ПО или сервис, использующий это хранилище (например, шлюз СМЭВ, сервис проверки подписи, прикладная система). Только в этом случае импортированные сертификаты и CRL будут видны этому ПО.
+
+- Не запускайте `update_ca_from_tsl` из crontab пользователя `root` и не используйте `sudo` «для надёжности»: вы выполните импорт в хранилище `uCA` пользователя `root`, а не в хранилище сервиса. Другим пользователям содержимое чужого `uCA` недоступно.
+- Альтернативно объекты можно импортировать в машинное хранилище `mCA`, общее для всех пользователей узла, но для этого требуются права `root`. Постоянный запуск импорта от `root` повышает риск компрометации и не рекомендуется; используйте `mCA` только при наличии обоснованной необходимости и соответствующих мер защиты.
+- Убедитесь, что пользователю, от имени которого выполняется импорт, доступны на чтение каталог `--in-dir` (NFS-шара), файл `.env`, утилиты КриптоПро и целевое хранилище, а каталог `--cache-dir` доступен на запись.
+
+Пользователя, под которым работает сервис-потребитель, можно определить по его unit-файлу:
+
+```bash
+systemctl show -p User --value <имя-сервиса>
+```
+
+Если команда выводит пустое значение, сервис, как правило, работает от `root`; в этом случае не запускайте импорт от `root` автоматически, а согласуйте изменение схемы запуска сервиса или выделение отдельного пользователя.
+
 ## Настройка
 
 1. Скопируйте `update_ca_from_tsl/.env.example` в `update_ca_from_tsl/.env`.
@@ -45,16 +61,18 @@
 
 ## Запуск
 
+Запускайте утилиту от имени пользователя, который использует целевое хранилище `uCA` (см. раздел «Пользователь и хранилище КриптоПро»).
+
 Из корня репозитория:
 
 ```bash
-python3 update_ca_from_tsl/update_ca_from_tsl.py --dir /mnt/tsl/out --cache-dir /var/lib/update-ca
+python3 update_ca_from_tsl/update_ca_from_tsl.py --in-dir /mnt/tsl/out --cache-dir /var/lib/update-ca
 ```
 
 Пробный запуск без импорта и записи индекса:
 
 ```bash
-python3 update_ca_from_tsl/update_ca_from_tsl.py --dir /mnt/tsl/out --cache-dir /var/lib/update-ca --dry-run
+python3 update_ca_from_tsl/update_ca_from_tsl.py --in-dir /mnt/tsl/out --cache-dir /var/lib/update-ca --dry-run
 ```
 
 Справка по параметрам:
@@ -67,7 +85,7 @@ python3 update_ca_from_tsl/update_ca_from_tsl.py --help
 
 ## Алгоритм работы
 
-1. Утилита настраивает журналирование, читает `.env`, проверяет каталог `--dir`, положительность `--timeout`, наличие `certmgr` и `openssl`.
+1. Утилита настраивает журналирование, читает `.env`, проверяет каталог `--in-dir`, положительность `--timeout`, наличие `certmgr` и `openssl`.
 2. Загружается локальный индекс `import-index.tsv` из `--cache-dir`.
 3. Каталог просматривается без рекурсии. Символические ссылки, подкаталоги и нерегулярные файлы пропускаются. Расширение файла должно быть `.cer` или `.crl` (регистр не важен); фактический тип определяется по содержимому, несовпадение расширения и содержимого считается ошибкой разбора.
 4. Для каждого файла вычисляется SHA-256 (для журнала) и разбирается содержимое:
@@ -127,19 +145,35 @@ journalctl -t update_ca_from_tsl -n 5
 
 ## Запуск по расписанию
 
+Задание cron должно принадлежать тому же пользователю, который использует хранилище `uCA`. Не добавляйте импорт в crontab пользователя `root`.
+
+Добавить задание в crontab нужного пользователя можно от администратора:
+
+```bash
+sudo crontab -u smev -e
+```
+
+где `smev` — пользователь, под которым работает сервис-потребитель (замените на фактическое имя). Либо войдите под этим пользователем и выполните `crontab -e`.
+
+Перед настройкой убедитесь, что каталог индекса принадлежит этому пользователю и доступен ему на запись:
+
+```bash
+sudo install -d -o smev -g smev -m 0750 /var/lib/update-ca
+```
+
 Пример запуска каждые 15 минут через cron:
 
 ```cron
-*/15 * * * * /usr/bin/python3 /opt/get-tsl/update_ca_from_tsl/update_ca_from_tsl.py --dir /mnt/tsl/out --cache-dir /var/lib/update-ca
+*/15 * * * * /usr/bin/python3 /opt/get-tsl/update_ca_from_tsl/update_ca_from_tsl.py --in-dir /mnt/tsl/out --cache-dir /var/lib/update-ca
 ```
 
-Вариант с перенаправлением `stderr` в файл (журнал при этом также уходит в syslog):
+Вариант с перенаправлением `stderr` в файл (журнал при этом также уходит в syslog). Файл должен быть доступен пользователю на запись:
 
 ```cron
-*/15 * * * * /usr/bin/python3 /opt/get-tsl/update_ca_from_tsl/update_ca_from_tsl.py --dir /mnt/tsl/out --cache-dir /var/lib/update-ca >> /var/log/update-ca-from-tsl.log 2>&1
+*/15 * * * * /usr/bin/python3 /opt/get-tsl/update_ca_from_tsl/update_ca_from_tsl.py --in-dir /mnt/tsl/out --cache-dir /var/lib/update-ca >> /home/smev/update-ca-from-tsl.log 2>&1
 ```
 
-Для systemd можно оформить oneshot-сервис и таймер; в `ExecStart` укажите абсолютный путь к `python3` и сценарию, а `EnvironmentFile` не обязателен — `.env` читается из каталога сценария:
+Для systemd оформите oneshot-сервис и таймер. Сервис должен запускаться от обычного пользователя, под которым на этом же хосте работает ПО или сервис, использующий хранилища КриптоПро для генерации и/или проверки подписи (например, для обмена через СМЭВ). В примере используется пользователь `smev`; замените его на фактическое имя и укажите его основную группу.
 
 ```ini
 # /etc/systemd/system/update-ca-from-tsl.service
@@ -150,8 +184,13 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/get-tsl/update_ca_from_tsl/update_ca_from_tsl.py --dir /mnt/tsl/out --cache-dir /var/lib/update-ca
+User=smev
+Group=smev
+WorkingDirectory=/opt/get-tsl
+ExecStart=/usr/bin/python3 /opt/get-tsl/update_ca_from_tsl/update_ca_from_tsl.py --in-dir /mnt/tsl/out --cache-dir /var/lib/update-ca
 ```
+
+Если сервис-потребитель задаёт для КриптоПро дополнительные переменные окружения (например, `HOME`), укажите их в этом же разделе `[Service]` через `Environment=`, как в unit-файле сервиса-потребителя. `EnvironmentFile` не обязателен: `.env` читается из каталога сценария, но файл должен быть доступен пользователю `smev` на чтение.
 
 ```ini
 # /etc/systemd/system/update-ca-from-tsl.timer
@@ -167,6 +206,14 @@ WantedBy=timers.target
 ```
 
 После создания файлов: `sudo systemctl daemon-reload && sudo systemctl enable --now update-ca-from-tsl.timer`.
+
+Проверить, что сервис действительно запускается от нужного пользователя:
+
+```bash
+systemctl show -p User -p Group update-ca-from-tsl.service
+sudo systemctl start update-ca-from-tsl.service
+journalctl -u update-ca-from-tsl.service -n 50 --no-pager
+```
 
 ## Ограничения
 

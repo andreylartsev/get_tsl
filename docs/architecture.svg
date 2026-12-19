@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="540" viewBox="0 0 1000 540" role="img" aria-labelledby="title desc">
   <title id="title">Схема работы get-tsl</title>
-  <desc id="desc">Online-узел запускает get_tsl и публикует сертификаты и CRL в NFS-шару. Offline-узел читает шару, запускает update_ca_from_tsl и импортирует объекты в хранилище КриптоПро uCA через certmgr. Обе утилиты пишут журнал в stderr и syslog.</desc>
+  <desc id="desc">Перечень TSL Минцифры расположен во внешнем сегменте Интернет. Online-узел получает его по HTTPS, запускает get_tsl и публикует сертификаты и CRL в NFS-шару. Offline-узел читает шару, запускает update_ca_from_tsl и импортирует объекты в хранилище КриптоПро uCA через certmgr. Обе утилиты пишут журнал в stderr и syslog.</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
       <path d="M0,0 L0,6 L9,3 z" fill="#4b5563"/>
@@ -12,25 +12,31 @@
 
   <rect x="0" y="0" width="1000" height="540" fill="#ffffff"/>
 
+  <!-- Internet segment -->
+  <rect x="20" y="20" width="300" height="120" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="170" y="44" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="bold" fill="#334155">Интернет</text>
+  <text x="170" y="61" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#64748b">внешний сегмент</text>
+
+  <rect x="50" y="72" width="240" height="50" rx="9" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="170" y="94" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="13" font-weight="bold" fill="#1f2937">Перечень TSL Минцифры</text>
+  <text x="170" y="112" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#4b5563">XML, HTTPS</text>
+
   <!-- Online node -->
-  <rect x="20" y="40" width="300" height="360" rx="14" fill="#f2f7ff" stroke="#7aa7d9" stroke-width="2"/>
-  <text x="170" y="72" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="bold" fill="#1e3a5f">Online-узел</text>
-  <text x="170" y="92" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#486581">доступ в интернет</text>
+  <rect x="20" y="155" width="300" height="245" rx="14" fill="#f2f7ff" stroke="#7aa7d9" stroke-width="2"/>
+  <text x="170" y="185" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="bold" fill="#1e3a5f">Online-узел</text>
+  <text x="170" y="205" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#486581">доступ в Интернет</text>
 
-  <rect x="50" y="110" width="240" height="62" rx="9" fill="#ffffff" stroke="#7aa7d9" stroke-width="1.5"/>
-  <text x="170" y="136" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1f2937">Перечень TSL Минцифры</text>
-  <text x="170" y="156" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#4b5563">XML, HTTPS</text>
+  <line x1="90" y1="122" x2="90" y2="225" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="100" y="151" text-anchor="start" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#374151">HTTPS/XML</text>
 
-  <line x1="170" y1="172" x2="170" y2="214" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="50" y="225" width="240" height="100" rx="9" fill="#dcecff" stroke="#4b8bc9" stroke-width="1.5"/>
+  <text x="170" y="249" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="bold" fill="#12304d">get_tsl/get_tsl.py</text>
+  <text x="170" y="270" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">загрузка и кэширование</text>
+  <text x="170" y="287" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">проверка XMLDSig</text>
+  <text x="170" y="304" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">публикация *.cer и *.crl</text>
 
-  <rect x="50" y="220" width="240" height="92" rx="9" fill="#dcecff" stroke="#4b8bc9" stroke-width="1.5"/>
-  <text x="170" y="244" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="bold" fill="#12304d">get_tsl/get_tsl.py</text>
-  <text x="170" y="265" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">загрузка и кэширование</text>
-  <text x="170" y="282" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">проверка XMLDSig</text>
-  <text x="170" y="299" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="12" fill="#1f3b57">публикация *.cer и *.crl</text>
-
-  <line x1="290" y1="258" x2="405" y2="258" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="344" y="248" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#374151">запись</text>
+  <line x1="290" y1="275" x2="405" y2="275" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="344" y="265" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="11" fill="#374151">запись</text>
 
   <!-- NFS share -->
   <rect x="380" y="65" width="230" height="300" rx="14" fill="#fff9e8" stroke="#d8b354" stroke-width="2"/>

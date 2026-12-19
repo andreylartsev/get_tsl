@@ -18,7 +18,7 @@ class UpdateCaArgsTest(unittest.TestCase):
     def test_cli_dir_and_stores(self):
         args = cli.parse_args(
             [
-                "--dir",
+                "--in-dir",
                 "/mnt/tsl/out",
                 "--cert-store",
                 "mCA",
@@ -49,7 +49,7 @@ class UpdateCaArgsTest(unittest.TestCase):
         self.assertEqual(args.timeout, 30)
 
     def test_missing_directory_returns_config_error(self):
-        self.assertEqual(cli.main(["--dir", "/nonexistent/path/xyz"]), 1)
+        self.assertEqual(cli.main(["--in-dir", "/nonexistent/path/xyz"]), 1)
 
 
 if __name__ == "__main__":

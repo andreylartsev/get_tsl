@@ -27,11 +27,11 @@ def parse_args(argv: list[str], env: dict[str, str]) -> argparse.Namespace:
         description=(
             "Обновление пользовательского хранилища КриптоПро CA (uCA) "
             "сертификатами (.cer) и списками отзыва (.crl) из каталога, "
-            "сформированного get_tsl.py (например, на NFS-шаре)."
+            "сформированного утилитой get_tsl (например, на NFS-шаре)."
         )
     )
     p.add_argument(
-        "--dir",
+        "--in-dir",
         dest="directory",
         default=env_get(env, "TSL_SHARE_DIR", "./out"),
         help="каталог с файлами .cer и .crl (без рекурсивного обхода)",

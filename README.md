@@ -58,10 +58,12 @@ python3 get_tsl/get_tsl.py --out-dir /mnt/tsl/out --cache-dir /var/lib/get-tsl/c
 
 # на offline-узле
 cp update_ca_from_tsl/.env.example update_ca_from_tsl/.env
-python3 update_ca_from_tsl/update_ca_from_tsl.py --dir /mnt/tsl/out --cache-dir /var/lib/update-ca
+python3 update_ca_from_tsl/update_ca_from_tsl.py --in-dir /mnt/tsl/out --cache-dir /var/lib/update-ca
 ```
 
 Файл `.env` читается из каталога соответствующей точки входа. Параметры командной строки имеют приоритет над значениями из `.env`.
+
+`update_ca_from_tsl` запускайте от имени пользователя, под которым работает сервис, использующий хранилище `uCA`; запуск от `root` приведёт к импорту в другое хранилище. Подробности — в [`update_ca_from_tsl/README.md`](update_ca_from_tsl/README.md).
 
 ## Требования
 
