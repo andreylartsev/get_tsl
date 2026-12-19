@@ -1,5 +1,6 @@
 /secrets/
 /.opencode-data/
+/.opencode.json
 ~$*.docx
 ~$*.xlsx
 

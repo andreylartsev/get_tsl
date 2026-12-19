@@ -8,9 +8,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 from xml.dom import Node, minidom
-from xml.parsers import expat
+from xml.parsers.expat import ExpatError
 
 from errors import ConfigError
+
+try:
+    from lxml import etree as _lxml_etree  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - exercised when dependency missing
+    _lxml_etree = None
 
 LOG = logging.getLogger("get_tsl.xmldsig")
 
@@ -31,131 +36,33 @@ def _reject_unsafe_xml(xml_bytes: bytes) -> None:
         raise ConfigError("XML содержит запрещённые декларации (DOCTYPE/ENTITY)")
 
 
-def _esc_text(s: str) -> str:
-    return (
-        s.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\r", "&#xD;")
+def _ensure_lxml() -> None:
+    if _lxml_etree is None:
+        raise ConfigError(
+            "для проверки подписи требуется пакет lxml (канонизация Exc-C14N); "
+            "установите python3-lxml или lxml через pip"
+        )
+
+
+def _safe_lxml_parse(xml_bytes: bytes) -> _lxml_etree._ElementTree:
+    _ensure_lxml()
+    parser = _lxml_etree.XMLParser(
+        resolve_entities=False,
+        load_dtd=False,
+        no_network=True,
+        huge_tree=False,
+        remove_comments=True,
+        remove_pis=True,
     )
+    try:
+        return _lxml_etree.fromstring(xml_bytes, parser=parser).getroottree()
+    except Exception as e:
+        raise ConfigError(f"не удалось разобрать XML: {e}") from e
 
 
-def _esc_attr(s: str) -> str:
-    return (
-        _esc_text(s)
-        .replace('"', "&quot;")
-        .replace("\t", "&#x9;")
-        .replace("\n", "&#xA;")
-    )
-
-
-def _attr_prefix(a: minidom.Attr) -> str:
-    if a.prefix:
-        return a.prefix
-    if ":" in a.name:
-        return a.name.split(":", 1)[0]
-    return ""
-
-
-def _elem_prefix(node: minidom.Element) -> str:
-    if node.prefix:
-        return node.prefix
-    if ":" in node.tagName:
-        return node.tagName.split(":", 1)[0]
-    return ""
-
-
-def _collect_visibly_utilized(node: minidom.Element) -> list[tuple[str, str | None]]:
-    used: list[tuple[str, str | None]] = []
-    uri = node.namespaceURI
-    pfx = _elem_prefix(node)
-    if uri is not None:
-        used.append((pfx, uri))
-    for i in range(node.attributes.length):
-        a = node.attributes.item(i)
-        if a.name == "xmlns" or a.name.startswith("xmlns:") or a.namespaceURI == XMLNS_NS:
-            continue
-        a_uri = a.namespaceURI
-        if a_uri is None:
-            continue
-        used.append((_attr_prefix(a), a_uri))
-    return used
-
-
-def _is_excluded(
-    node: minidom.Node, exclude_ns: str | None, exclude_local: str | None
-) -> bool:
-    return (
-        exclude_ns
-        and node.nodeType == Node.ELEMENT_NODE
-        and node.namespaceURI == exclude_ns
-        and node.localName == exclude_local
-    )
-
-
-def _c14n_element(
-    node: minidom.Element,
-    ns_stack: list[dict[str, str]],
-    out: list[str],
-    exclude_ns: str | None,
-    exclude_local: str | None,
-) -> None:
-    current = dict(ns_stack[-1]) if ns_stack else {}
-
-    decls_to_render: list[tuple[str, str]] = []
-    for pfx, uri in _collect_visibly_utilized(node):
-        if uri is None:
-            continue
-        if pfx == "xml" and uri == XML_NS:
-            continue
-        if current.get(pfx) == uri:
-            continue
-        decls_to_render.append((pfx, uri))
-        current[pfx] = uri
-
-    if (
-        _elem_prefix(node) == ""
-        and node.namespaceURI is None
-        and current.get("") not in (None, "")
-    ):
-        decls_to_render.append(("", ""))
-        current[""] = ""
-
-    decls_to_render.sort(key=lambda x: (0, "") if x[0] == "" else (1, x[0]))
-
-    qname = node.tagName
-    out.append("<")
-    out.append(qname)
-    for pfx, uri in decls_to_render:
-        if pfx == "":
-            out.append(f' xmlns="{_esc_attr(uri)}"')
-        else:
-            out.append(f' xmlns:{pfx}="{_esc_attr(uri)}"')
-
-    attrs: list[tuple[str, str, minidom.Attr]] = []
-    for i in range(node.attributes.length):
-        a = node.attributes.item(i)
-        if a.name == "xmlns" or a.name.startswith("xmlns:") or a.namespaceURI == XMLNS_NS:
-            continue
-        ns_uri = a.namespaceURI or ""
-        local = a.localName or a.name
-        attrs.append((ns_uri, local, a))
-    attrs.sort(key=lambda x: (x[0], x[1]))
-    for _ns_uri, _local, a in attrs:
-        out.append(f' {a.name}="{_esc_attr(a.value)}"')
-
-    out.append(">")
-
-    ns_stack.append(current)
-    for child in node.childNodes:
-        if child.nodeType == Node.ELEMENT_NODE:
-            if _is_excluded(child, exclude_ns, exclude_local):
-                continue
-            _c14n_element(child, ns_stack, out, exclude_ns, exclude_local)
-        elif child.nodeType in (Node.TEXT_NODE, Node.CDATA_SECTION_NODE):
-            out.append(_esc_text(child.data))
-    ns_stack.pop()
-    out.append(f"</{qname}>")
+def _reject_subset_nodes(nodes: list[object], local: str) -> None:
+    if len(nodes) != 1:
+        raise ConfigError(f"элемент {local}: ожидается ровно один, найдено {len(nodes)}")
 
 
 def canonicalize_exc(
@@ -165,26 +72,40 @@ def canonicalize_exc(
     subset_tag: tuple[str, str] | None = None,
 ) -> bytes:
     _reject_unsafe_xml(xml_bytes)
-    try:
-        dom = minidom.parseString(xml_bytes)  # noqa: S318
-    except (expat.ExpatError, ValueError, TypeError) as e:
-        raise ConfigError(f"не удалось разобрать XML: {e}") from e
+    tree = _safe_lxml_parse(xml_bytes)
+    subset = None
     if subset_tag:
         ns, local = subset_tag
-        nodes = dom.getElementsByTagNameNS(ns, local)
-        if len(nodes) != 1:
-            raise ConfigError(
-                f"элемент {local}: ожидается ровно один, найдено {len(nodes)}"
-            )
-        node = nodes[0]
-    else:
-        node = dom.documentElement
+        nodes = tree.xpath(f"//*[local-name()='{local}' and namespace-uri()='{ns}']")
+        _reject_subset_nodes(nodes, local)
+        subset = nodes[0]
 
-    exclude_ns, exclude_local = exclude_tag if exclude_tag else (None, None)
-    out: list[str] = []
-    ns_stack: list[dict[str, str]] = [{}]
-    _c14n_element(node, ns_stack, out, exclude_ns, exclude_local)
-    return "".join(out).encode("utf-8")
+    exc_kwargs = {"exclusive": True, "with_comments": False}
+    if exclude_tag is None:
+        return _lxml_etree.tostring(
+            subset if subset is not None else tree,
+            method="c14n",
+            **exc_kwargs,
+        )
+
+    ns, local = exclude_tag
+    filtered = _safe_lxml_parse(xml_bytes)
+    for node in filtered.xpath(f"//*[local-name()='{local}' and namespace-uri()='{ns}']"):
+        parent = node.getparent()
+        if parent is not None:
+            parent.remove(node)
+    if subset_tag:
+        ns_s, local_s = subset_tag
+        nodes = filtered.xpath(
+            f"//*[local-name()='{local_s}' and namespace-uri()='{ns_s}']"
+        )
+        _reject_subset_nodes(nodes, local_s)
+        subset = nodes[0]
+    return _lxml_etree.tostring(
+        subset if subset is not None else filtered,
+        method="c14n",
+        **exc_kwargs,
+    )
 
 
 def _element_children(node: minidom.Node) -> list[minidom.Element]:
@@ -348,7 +269,7 @@ def verify_signature(xml_bytes: bytes, *, cprocsp_bin: str) -> None:
     _reject_unsafe_xml(xml_bytes)
     try:
         dom = minidom.parseString(xml_bytes)  # noqa: S318
-    except (expat.ExpatError, ValueError, TypeError) as e:
+    except (ExpatError, ValueError, TypeError) as e:
         raise ConfigError(f"не удалось разобрать XML для проверки подписи: {e}") from e
 
     digest_b64, sig_b64, cert_b64 = validate_signature_structure(dom)
