@@ -170,22 +170,51 @@ sudo update-ca-certificates
 
 После установки повторите запуск без `--insecure`.
 
-## Запуск по расписанию (cron)
+## Запуск по расписанию
 
-Пример ежедневного запуска в 03:15 от пользователя, имеющего доступ к каталогам и утилитам КриптоПро:
+Утилиту не требуется запускать от `root`: загрузка идёт по HTTPS, а для работы нужны только права на запись в `OUT_DIR` и `CACHE_DIR`, чтение `.env` и доступ к `openssl` и утилитам КриптоПро (`cpverify`, `csptest`). Создайте отдельного непривилегированного пользователя, например `gettsl`, и запускайте cron или systemd от его имени.
+
+У пользователя `gettsl` должны быть:
+
+- чтение `get_tsl/.env`, сценария, установленных модулей Python и `lxml`;
+- право на запуск `openssl`, `cpverify` и `csptest`;
+- запись в `OUT_DIR` (включая каталог на NFS-шаре) и `CACHE_DIR`;
+- сетевой доступ к TSL и CRL, а при необходимости — к syslog и SIEM.
+
+Пример создания системного пользователя и локальных каталогов (если пользователь ещё не создан):
+
+```bash
+sudo useradd --system --user-group --home-dir /var/lib/get-tsl --create-home --shell /usr/sbin/nologin gettsl
+sudo install -d -o gettsl -g gettsl -m 0750 /var/lib/get-tsl/cache
+sudo install -d -o gettsl -g gettsl -m 0750 /var/lib/get-tsl/out   # если OUT_DIR локальный
+sudo install -o gettsl -g gettsl -m 0640 /dev/null /var/log/get-tsl.log
+```
+
+Если `OUT_DIR` находится на NFS-шаре, смонтируйте её и выдайте пользователю `gettsl` права на запись в каталог `out/` (например, `/mnt/tsl/out`). Файл `.env` должен быть доступен пользователю на чтение:
+
+```bash
+sudo chown root:gettsl /opt/get-tsl/get_tsl/.env
+sudo chmod 0640 /opt/get-tsl/get_tsl/.env
+```
+
+### cron
+
+Пример ежедневного запуска в 03:15 из crontab пользователя `gettsl` (не от `root`):
 
 ```cron
-15 3 * * * /usr/bin/python3 /opt/get-tsl/get_tsl/get_tsl.py --out-dir /var/lib/get-tsl/out --cache-dir /var/lib/get-tsl/cache >> /var/log/get-tsl.log 2>&1
+15 3 * * * /usr/bin/python3 /opt/get-tsl/get_tsl/get_tsl.py --out-dir /mnt/tsl/out --cache-dir /var/lib/get-tsl/cache >> /var/log/get-tsl.log 2>&1
 ```
+
+Добавить задание можно от администратора командой `sudo crontab -u gettsl -e` либо под этим пользователем через `crontab -e`.
 
 Рекомендации:
 
 - используйте абсолютные пути к `python3`, сценарию и каталогам;
 - `.env` должен лежать рядом с `get_tsl.py` (то есть в `/opt/get-tsl/get_tsl/.env`);
-- каталог для журнала должен существовать и быть доступен на запись;
+- каталог для журнала должен существовать и быть доступен пользователю `gettsl` на запись; журнал также пишется в syslog, поэтому перенаправление в файл необязательно;
 - при необходимости ротации журнала настройте `logrotate` (см. ниже).
 
-### Ротация журналов
+#### Ротация журналов
 
 Сценарий пишет журнал в стандартный поток ошибок, а cron перенаправляет его в файл. Так как процесс может держать файл открытым во время выполнения, для ротации используйте `logrotate` с `copytruncate`.
 
@@ -210,18 +239,69 @@ sudo logrotate --debug /etc/logrotate.d/get-tsl
 sudo logrotate --force /etc/logrotate.d/get-tsl
 ```
 
-Альтернатива — отдельный файл на каждый запуск. В crontab символ `%` нужно экранировать:
+Альтернатива — отдельный файл на каждый запуск. В crontab символ `%` нужно экранировать; файл создаётся в каталоге, доступном пользователю `gettsl`:
 
 ```cron
-15 3 * * * /usr/bin/python3 /opt/get-tsl/get_tsl/get_tsl.py --out-dir /var/lib/get-tsl/out --cache-dir /var/lib/get-tsl/cache >> /var/log/get-tsl-$(date +\%Y\%m\%d).log 2>&1
+15 3 * * * /usr/bin/python3 /opt/get-tsl/get_tsl/get_tsl.py --out-dir /mnt/tsl/out --cache-dir /var/lib/get-tsl/cache >> /var/lib/get-tsl/get-tsl-$(date +\%Y\%m\%d).log 2>&1
 ```
 
 Очистка старых файлов отдельной задачей `/etc/cron.daily/get-tsl-clean`:
 
 ```bash
 #!/bin/sh
-find /var/log -maxdepth 1 -name 'get-tsl-*.log' -mtime +14 -delete
+find /var/lib/get-tsl -maxdepth 1 -name 'get-tsl-*.log' -mtime +14 -delete
 ```
+
+### systemd: one-shot сервис и таймер
+
+Пример oneshot-сервиса, который запускается от непривилегированного пользователя `gettsl`, а не от `root`. Если `OUT_DIR` находится на NFS-шаре, укажите путь точки монтирования и при необходимости раскомментируйте `RequiresMountsFor`:
+
+```ini
+# /etc/systemd/system/get-tsl.service
+[Unit]
+Description=Download TSL and publish CA certificates and CRLs
+After=network-online.target remote-fs.target
+Wants=network-online.target remote-fs.target
+# RequiresMountsFor=/mnt/tsl/out
+
+[Service]
+Type=oneshot
+User=gettsl
+Group=gettsl
+WorkingDirectory=/opt/get-tsl
+ExecStart=/usr/bin/python3 /opt/get-tsl/get_tsl/get_tsl.py --out-dir /mnt/tsl/out --cache-dir /var/lib/get-tsl/cache
+```
+
+```ini
+# /etc/systemd/system/get-tsl.timer
+[Unit]
+Description=Periodic TSL download and publication
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Включение таймера и проверка сервиса:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now get-tsl.timer
+sudo systemctl start get-tsl.service
+systemctl show -p User -p Group get-tsl.service
+journalctl -u get-tsl.service -n 50 --no-pager
+```
+
+Проверить запуск от того же пользователя без публикации файлов:
+
+```bash
+sudo -u gettsl /usr/bin/python3 /opt/get-tsl/get_tsl/get_tsl.py --dry-run --no-verify-signature --out-dir /mnt/tsl/out --cache-dir /var/lib/get-tsl/cache
+```
+
+Журнал сервиса доступен через `journalctl -u get-tsl.service`, а также в syslog с тегом `get_tsl`.
 
 ## Ограничение
 
