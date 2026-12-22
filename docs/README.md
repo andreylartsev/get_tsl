@@ -11,6 +11,12 @@
 | [UoW-05](UoW-05-crl-retention.md) | Хранение N последних версий CRL и дедупликация по SHA-256 | Реализовано |
 | [UoW-06](UoW-06-lxml-canonicalization.md) | Канонизация Exc-C14N через `lxml` | Реализовано |
 | [UoW-07](UoW-07-certmgr-import-and-distribution.md) | Импорт через `certmgr` и обновление CA по NFS | Реализовано |
+| [UoW-08](UoW-08-java-native-key-containers.md) | Статья о нативных ключевых контейнерах КриптоПро из Java | Реализовано |
+
+## Дополнительные материалы
+
+- [Работа с нативными ключевыми контейнерами КриптоПро из Java](java-native-key-containers.md)
+- [Сравнение с TSLTool](tsltool-comparison.md)
 
 ## Пояснения к статусам
 

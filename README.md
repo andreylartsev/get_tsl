@@ -49,6 +49,8 @@
 
 - [`get_tsl/README.md`](get_tsl/README.md)
 - [`update_ca_from_tsl/README.md`](update_ca_from_tsl/README.md)
+- [`docs/java-native-key-containers.md`](docs/java-native-key-containers.md) — работа с нативными ключевыми контейнерами КриптоПро из Java (JavaCSP 5.0 R3, JDK 17)
+- [`docs/tsltool-comparison.md`](docs/tsltool-comparison.md) — сравнение с штатной утилитой TSLTool
 - [`docs/README.md`](docs/README.md) — перечень единиц работ и требований
 
 ## Быстрый старт
