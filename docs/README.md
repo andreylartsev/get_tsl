@@ -12,6 +12,7 @@
 | [UoW-06](UoW-06-lxml-canonicalization.md) | Канонизация Exc-C14N через `lxml` | Реализовано |
 | [UoW-07](UoW-07-certmgr-import-and-distribution.md) | Импорт через `certmgr` и обновление CA по NFS | Реализовано |
 | [UoW-08](UoW-08-java-native-key-containers.md) | Статья о нативных ключевых контейнерах КриптоПро из Java | Реализовано |
+| [UoW-09](UoW-09-java-console-signature-example.md) | Рабочий консольный пример подписи файла через JavaCSP | Черновик (не реализовано) |
 
 ## Дополнительные материалы
 
