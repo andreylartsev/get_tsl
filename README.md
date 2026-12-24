@@ -50,6 +50,7 @@
 - [`get_tsl/README.md`](get_tsl/README.md)
 - [`update_ca_from_tsl/README.md`](update_ca_from_tsl/README.md)
 - [`docs/java-native-key-containers.md`](docs/java-native-key-containers.md) — работа с нативными ключевыми контейнерами КриптоПро из Java (JavaCSP 5.0 R3, JDK 17)
+- [`examples/java-file-signature/README.md`](examples/java-file-signature/README.md) — консольный пример формирования отсоединённой CMS/PKCS#7-подписи файла ГОСТ Р 34.10-2012 (256 или 512 бит) через JavaCSP с автоопределением хранилища по имени контейнера (JDK 17)
 - [`docs/tsltool-comparison.md`](docs/tsltool-comparison.md) — сравнение с штатной утилитой TSLTool
 - [`docs/README.md`](docs/README.md) — перечень единиц работ и требований
 

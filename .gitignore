@@ -17,3 +17,4 @@ __pycache__/
 /get_tsl/out/
 /get_tsl/cache/
 /update_ca_from_tsl/cache/
+/examples/java-file-signature/build/
