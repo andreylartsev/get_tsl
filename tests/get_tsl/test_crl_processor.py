@@ -36,6 +36,7 @@ def make_args(**overrides):
         "ignore_dead_crl_list": True,
         "openssl": "openssl",
         "crl_keep": 2,
+        "max_crl_bytes": 50 * 1024 * 1024,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -73,21 +74,21 @@ class CrlProcessorTest(unittest.TestCase):
     def test_success_new(self):
         calls = []
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
-            calls.append(url)
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
+            calls.append((url, max_bytes))
             return 200, b"CRL", {"etag": "e"}
 
         cache = FakeCache()
-        proc = self.make_processor(make_args(), fetch=fetch, cache=cache)
+        proc = self.make_processor(make_args(max_crl_bytes=123), fetch=fetch, cache=cache)
         stats = proc.process([["http://a"]])
         self.assertEqual((stats.new, stats.cached, stats.errors), (1, 0, 0))
-        self.assertEqual(calls, ["http://a"])
+        self.assertEqual(calls, [("http://a", 123)])
         self.assertEqual(cache.saved, 1)
 
     def test_alternative_second_succeeds(self):
         calls = []
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             calls.append(url)
             if url.endswith("a"):
                 raise OSError("down")
@@ -101,7 +102,7 @@ class CrlProcessorTest(unittest.TestCase):
     def test_first_success_stops_alternatives(self):
         calls = []
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             calls.append(url)
             return 200, b"CRL", {}
 
@@ -116,7 +117,7 @@ class CrlProcessorTest(unittest.TestCase):
         )
         seen = {}
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             seen["conditional"] = conditional
             return 304, b"", {}
 
@@ -127,7 +128,7 @@ class CrlProcessorTest(unittest.TestCase):
         self.assertEqual(cache.saved, 1)
 
     def test_fetch_error(self):
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             raise OSError("boom")
 
         proc = self.make_processor(make_args(), fetch=fetch)
@@ -135,7 +136,7 @@ class CrlProcessorTest(unittest.TestCase):
         self.assertEqual((stats.errors, stats.new), (1, 0))
 
     def test_format_error(self):
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             return 200, b"bad", {}
 
         def parse(data, *, openssl_bin):
@@ -148,7 +149,7 @@ class CrlProcessorTest(unittest.TestCase):
     def test_dead_address_skipped(self):
         calls = []
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             calls.append(url)
             return 200, b"CRL", {}
 
@@ -164,7 +165,7 @@ class CrlProcessorTest(unittest.TestCase):
     def test_dry_run_does_not_write_cache(self):
         cache = FakeCache()
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             return 200, b"CRL", {}
 
         def publish(der, meta, out_dir, *, dry_run, keep):
@@ -179,7 +180,7 @@ class CrlProcessorTest(unittest.TestCase):
         self.assertEqual(cache.saved, 0)
 
     def test_http_error(self):
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             return 500, b"", {}
 
         proc = self.make_processor(make_args(), fetch=fetch)
@@ -189,7 +190,7 @@ class CrlProcessorTest(unittest.TestCase):
     def test_newly_dead_address_counted_as_skipped(self):
         calls = []
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             calls.append(url)
             if url == "http://a":
                 return 404, b"", {}
@@ -205,7 +206,7 @@ class CrlProcessorTest(unittest.TestCase):
         self.assertIn("http://a", self.dead_path.read_text(encoding="utf-8"))
 
     def test_newly_dead_address_in_failed_group(self):
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             return 404, b"", {}
 
         proc = self.make_processor(
@@ -218,7 +219,7 @@ class CrlProcessorTest(unittest.TestCase):
     def test_reused_address_counted_cached(self):
         calls = []
 
-        def fetch(url, *, timeout, insecure, cache_row, conditional):
+        def fetch(url, *, timeout, insecure, cache_row, conditional, max_bytes):
             calls.append(url)
             return 200, b"CRL", {}
 

@@ -19,6 +19,14 @@ class CliTest(unittest.TestCase):
         args = config.parse_args(["--crl-keep", "5"], {"CRL_KEEP": "3"})
         self.assertEqual(args.crl_keep, 5)
 
+    def test_max_crl_bytes_default_and_override(self):
+        args = config.parse_args([], {})
+        self.assertEqual(args.max_crl_bytes, config.DEFAULT_MAX_CRL_BYTES)
+        args = config.parse_args(["--max-crl-bytes", "123"], {"MAX_CRL_BYTES": "456"})
+        self.assertEqual(args.max_crl_bytes, 123)
+        args = config.parse_args([], {"MAX_CRL_BYTES": "456"})
+        self.assertEqual(args.max_crl_bytes, 456)
+
     def test_invalid_env_crl_keep(self):
         with self.assertRaises(ConfigError):
             config.parse_args([], {"CRL_KEEP": "bad"})

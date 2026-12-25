@@ -203,6 +203,7 @@ class CrlProcessor:  # pylint: disable=too-few-public-methods
                 insecure=self._args.insecure,
                 cache_row=row,
                 conditional=conditional,
+                max_bytes=self._args.max_crl_bytes,
             )
         except (OSError, http.client.HTTPException, ConfigError) as e:
             LOG.warning("ошибка загрузки CRL %s: %s", url, e)

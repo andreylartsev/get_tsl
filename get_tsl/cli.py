@@ -50,6 +50,9 @@ def _validate_args(args: argparse.Namespace) -> bool:
     if args.crl_keep < 1:
         LOG.error("недопустимое значение --crl-keep: должно быть не меньше 1")
         return False
+    if args.max_crl_bytes < 1:
+        LOG.error("недопустимое значение --max-crl-bytes: должно быть не меньше 1")
+        return False
     return True
 
 

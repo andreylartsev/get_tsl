@@ -13,7 +13,7 @@ LOG = logging.getLogger(__name__)
 
 USER_AGENT = "get-tsl/1.0"
 MAX_TSL_BYTES = 50 * 1024 * 1024
-MAX_CRL_BYTES = 20 * 1024 * 1024
+MAX_CRL_BYTES = 50 * 1024 * 1024
 
 
 def validate_url(url: str) -> None:

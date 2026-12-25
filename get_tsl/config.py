@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 
 from common.config import DEFAULT_OPENSSL, as_bool, env_get, env_int
+from get_tsl.netio import MAX_CRL_BYTES as DEFAULT_MAX_CRL_BYTES
 
 DEFAULT_URL = "https://e-trust.gosuslugi.ru/app/scc/portal/api/v1/portal/ca/getxml"
 DEFAULT_TIMEOUT = 60
@@ -81,5 +82,11 @@ def parse_args(argv: list[str], env: dict[str, str]) -> argparse.Namespace:
         type=int,
         default=env_int(env, "CRL_KEEP", DEFAULT_CRL_KEEP),
         help="число хранимых версий CRL на издателя (по умолчанию %(default)s)",
+    )
+    p.add_argument(
+        "--max-crl-bytes",
+        type=int,
+        default=env_int(env, "MAX_CRL_BYTES", DEFAULT_MAX_CRL_BYTES),
+        help="максимальный размер загружаемого CRL в байтах (по умолчанию %(default)s)",
     )
     return p.parse_args(argv)

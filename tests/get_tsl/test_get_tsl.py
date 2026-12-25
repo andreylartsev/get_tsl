@@ -13,7 +13,14 @@ from get_tsl.config import EXIT_ERROR, EXIT_OK, EXIT_PARTIAL
 
 
 def make_args(**overrides):
-    base = {"timeout": 10, "crl_keep": 2, "out_dir": "./out", "cache_dir": "./cache", "dry_run": True}
+    base = {
+        "timeout": 10,
+        "crl_keep": 2,
+        "max_crl_bytes": 50 * 1024 * 1024,
+        "out_dir": "./out",
+        "cache_dir": "./cache",
+        "dry_run": True,
+    }
     base.update(overrides)
     return SimpleNamespace(**base)
 
@@ -27,6 +34,9 @@ class ValidateArgsTest(unittest.TestCase):
 
     def test_bad_keep(self):
         self.assertFalse(cli._validate_args(make_args(crl_keep=0)))
+
+    def test_bad_max_crl_bytes(self):
+        self.assertFalse(cli._validate_args(make_args(max_crl_bytes=0)))
 
 
 class AcquireLockTest(unittest.TestCase):
@@ -81,6 +91,9 @@ class RunWithSignalsTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     def test_bad_keep(self):
         self.assertEqual(cli.main(["--crl-keep", "0", "--dry-run"]), EXIT_ERROR)
+
+    def test_bad_max_crl_bytes(self):
+        self.assertEqual(cli.main(["--max-crl-bytes", "0", "--dry-run"]), EXIT_ERROR)
 
 
 if __name__ == "__main__":
